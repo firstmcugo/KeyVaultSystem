@@ -1,0 +1,446 @@
+import type {
+  AlipayQueryResultDTO,
+  AlipayRuntimeStatusDTO,
+  AuthUser,
+  CacheDefenseMetrics,
+  CardKeyAdminDTO,
+  EmailRuntimeStatusDTO,
+  ExcelImportReport,
+  OrderDTO,
+  OrderEmailNotificationDTO,
+  OrderRefundDTO,
+  ProductDTO,
+  ProductStatus,
+} from '../../../shared/types';
+
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+    public readonly meta?: Record<string, unknown>
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: 'include',
+    ...init,
+    headers: {
+      ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+      ...(init?.headers ?? {}),
+    },
+  });
+
+  const contentType = res.headers.get('content-type') || '';
+  const data = contentType.includes('application/json') ? await res.json() : null;
+
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      data?.error || 'REQUEST_FAILED',
+      data?.message || `请求失败（HTTP ${res.status}）`,
+      data?.meta
+    );
+  }
+  return data as T;
+}
+
+export function generateIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `idem-${crypto.randomUUID()}`;
+  }
+  return `idem-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export const api = {
+  // Public Storefront
+  getProducts: () =>
+    request<{
+      products: ProductDTO[];
+      summary: { totalAvailableKeys: number; activeSkuCount: number; inStockSkuCount: number };
+      serverTime: string;
+    }>('/api/products'),
+
+  // Alipay Web Pay (alipay.trade.page.pay / query / return verify)
+  getAlipayStatus: () => request<AlipayRuntimeStatusDTO>('/api/alipay/status'),
+
+  createAlipayPagePay: (body: { orderNo: string; querySecret?: string }) =>
+    request<{
+      orderNo: string;
+      paymentHtml: string;
+      returnUrl: string;
+      mode: 'sandbox' | 'production';
+    }>('/api/alipay/page-pay', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  queryAlipayOrder: (body: { orderNo: string; querySecret?: string }) =>
+    request<AlipayQueryResultDTO>('/api/alipay/query', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  verifyAlipayReturn: (params: Record<string, string>) =>
+    request<AlipayQueryResultDTO>('/api/alipay/return/verify', {
+      method: 'POST',
+      body: JSON.stringify({ params }),
+    }),
+
+  // Auth
+  getMe: () => request<{ user: AuthUser | null }>('/api/auth/me'),
+
+  register: (body: { username: string; email: string; password: string }) =>
+    request<{ user: AuthUser }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  login: (body: { username: string; password: string }) =>
+    request<{ user: AuthUser }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  adminLogin: (body: { username: string; password: string }) =>
+    request<{ user: AuthUser }>('/api/auth/admin/login', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+
+  // Orders & Auto-Delivery
+  createOrder: (
+    body: {
+      productId: number;
+      quantity: number;
+      contactEmail: string;
+      querySecret: string;
+      paymentChannel: 'alipay';
+    },
+    idempotencyKey: string
+  ) =>
+    request<{ order: OrderDTO; idempotentReplay: boolean }>('/api/orders', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': idempotencyKey },
+      body: JSON.stringify(body),
+    }),
+
+  cancelOrder: (orderNo: string, querySecret?: string) =>
+    request<{ order: OrderDTO; remoteClosed: boolean; message: string }>(
+      `/api/orders/${encodeURIComponent(orderNo)}/cancel`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ querySecret }),
+      }
+    ),
+
+  lookupOrder: (body: { identifier: string; querySecret?: string }) =>
+    request<{ order: OrderDTO; orders: OrderDTO[] }>('/api/orders/lookup', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  getMyOrders: () => request<{ orders: OrderDTO[]; serverTime?: string }>('/api/orders/my'),
+
+  // Admin APIs
+  getAdminOverview: () =>
+    request<{
+      orders: {
+        total: number;
+        delivered: number;
+        pending: number;
+        totalRevenueCents: number;
+        todayRevenueCents: number;
+      };
+      inventory: {
+        availableKeys: number;
+        lockedKeys: number;
+        soldKeys: number;
+        voidKeys: number;
+        totalSkus: number;
+        activeSkus: number;
+        outOfStockSkus: number;
+        lowStockSkus: number;
+      };
+      users: { registeredUsers: number };
+      realtime: { sseClients: number };
+      cacheMetrics: CacheDefenseMetrics;
+    }>('/api/admin/overview'),
+
+  getAdminOrders: (params: {
+    status?: string;
+    search?: string;
+    page?: number;
+    pageSize?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.status) qs.set('status', params.status);
+    if (params.search) qs.set('search', params.search);
+    if (params.page !== undefined) qs.set('page', String(params.page));
+    if (params.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
+    return request<{
+      total: number;
+      page: number;
+      pageSize: number;
+      totalPages: number;
+      items: Array<{
+        id: number;
+        orderNo: string;
+        userId: number | null;
+        buyerUsername: string;
+        contactEmail: string;
+        skuCode: string;
+        productName: string;
+        unitPriceCents: number;
+        quantity: number;
+        totalAmountCents: number;
+        refundedAmountCents: number;
+        status: string;
+        paymentChannel: string;
+        paymentTradeNo: string | null;
+        clientIp: string | null;
+        deliveredMasks: string | null;
+        emailNotification: OrderEmailNotificationDTO | null;
+        paidAt: string | null;
+        deliveredAt: string | null;
+        createdAt: string;
+      }>;
+    }>(`/api/admin/orders?${qs.toString()}`);
+  },
+
+  getAdminEmailStatus: () => request<EmailRuntimeStatusDTO>('/api/admin/email/status'),
+
+  sendAdminTestEmail: (recipientEmail: string) =>
+    request<{ recipientEmail: string; messageId: string | null; message: string }>(
+      '/api/admin/email/test',
+      {
+        method: 'POST',
+        body: JSON.stringify({ recipientEmail }),
+      }
+    ),
+
+  adminResendOrderEmail: (orderNo: string) =>
+    request<{
+      sent: boolean;
+      skippedReplay?: boolean;
+      notification: OrderEmailNotificationDTO;
+      message: string;
+    }>(`/api/admin/orders/${encodeURIComponent(orderNo)}/resend-email`, {
+      method: 'POST',
+    }),
+
+  adminQueryAlipayOrder: (orderNo: string) =>
+    request<AlipayQueryResultDTO>(`/api/admin/orders/${encodeURIComponent(orderNo)}/query`, {
+      method: 'POST',
+    }),
+
+  adminCloseAlipayOrder: (orderNo: string) =>
+    request<{ order: OrderDTO; remoteClosed: boolean; message: string }>(
+      `/api/admin/orders/${encodeURIComponent(orderNo)}/close`,
+      { method: 'POST' }
+    ),
+
+  adminGetOrderRefunds: (orderNo: string) =>
+    request<{ refunds: OrderRefundDTO[] }>(
+      `/api/admin/orders/${encodeURIComponent(orderNo)}/refunds`
+    ),
+
+  adminRefundAlipayOrder: (
+    orderNo: string,
+    body: { refundAmountCents: number; refundReason: string; outRequestNo?: string }
+  ) =>
+    request<{ refund: OrderRefundDTO; order: OrderDTO; message: string }>(
+      `/api/admin/orders/${encodeURIComponent(orderNo)}/refund`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+
+  adminQueryAlipayRefund: (orderNo: string, outRequestNo: string) =>
+    request<{ refund: OrderRefundDTO; order: OrderDTO; message: string }>(
+      `/api/admin/orders/${encodeURIComponent(orderNo)}/refund-query`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ outRequestNo }),
+      }
+    ),
+
+  getAdminUsers: () =>
+    request<{
+      users: Array<{
+        id: number;
+        username: string;
+        email: string | null;
+        role: string;
+        status: string;
+        orderCount: number;
+        totalSpentCents: number;
+        lastLoginAt: string | null;
+        createdAt: string;
+      }>;
+    }>('/api/admin/users'),
+
+  getAdminProducts: (params?: {
+    search?: string;
+    status?: string;
+    page?: number;
+    pageSize?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.search) qs.set('search', params.search);
+    if (params?.status) qs.set('status', params.status);
+    if (params?.page !== undefined) qs.set('page', String(params.page));
+    if (params?.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{
+      products: Array<ProductDTO & { lockedCount: number; voidCount: number }>;
+      total: number;
+      page: number;
+      pageSize: number;
+      totalPages: number;
+    }>(`/api/admin/products${suffix}`);
+  },
+
+  createAdminProduct: (body: {
+    skuCode: string;
+    name: string;
+    category: string;
+    description: string;
+    deliveryNote: string;
+    priceCents: number;
+    maxPerOrder: number;
+    status: ProductStatus;
+    initialStockCount?: number;
+    initialKeys?: string[];
+  }) =>
+    request<{ product: ProductDTO & { generatedKeyCount: number; batchNo: string | null } }>(
+      '/api/admin/products',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+
+  updateAdminProduct: (
+    id: number,
+    body: Partial<{
+      name: string;
+      category: string;
+      description: string;
+      priceCents: number;
+      maxPerOrder: number;
+      status: ProductStatus;
+    }>
+  ) =>
+    request<{ product: ProductDTO }>(`/api/admin/products/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  batchConfigureProducts: (body: {
+    productIds: number[];
+    status?: ProductStatus;
+    category?: string;
+    priceCents?: number;
+    maxPerOrder?: number;
+  }) =>
+    request<{ updatedCount: number }>('/api/admin/products/batch', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  getAdminKeys: (params: {
+    productId?: number;
+    skuSearch?: string;
+    status?: string;
+    batchNo?: string;
+    page?: number;
+    pageSize?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.productId) qs.set('productId', String(params.productId));
+    if (params.skuSearch) qs.set('skuSearch', params.skuSearch);
+    if (params.status) qs.set('status', params.status);
+    if (params.batchNo) qs.set('batchNo', params.batchNo);
+    if (params.page !== undefined) qs.set('page', String(params.page));
+    if (params.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
+    return request<{
+      total: number;
+      page: number;
+      pageSize: number;
+      totalPages: number;
+      items: CardKeyAdminDTO[];
+    }>(`/api/admin/keys?${qs.toString()}`);
+  },
+
+  revealAdminKey: (id: number) =>
+    request<{ id: number; keyCode: string; keyMask: string }>(`/api/admin/keys/${id}/reveal`, {
+      method: 'POST',
+    }),
+
+  voidAdminKeys: (cardKeyIds: number[]) =>
+    request<{ voidedCount: number; skippedProtectedCount: number }>('/api/admin/keys/void', {
+      method: 'POST',
+      body: JSON.stringify({ cardKeyIds }),
+    }),
+
+  importExcel: (formData: FormData) =>
+    request<{ report: ExcelImportReport }>('/api/admin/excel/import', {
+      method: 'POST',
+      body: formData,
+    }),
+
+  getImportBatches: () =>
+    request<{
+      batches: Array<{
+        id: number;
+        batchNo: string;
+        adminUsername: string;
+        filename: string;
+        mode: string;
+        targetSkuCode: string | null;
+        totalRows: number;
+        insertedRows: number;
+        duplicateRows: number;
+        invalidRows: number;
+        createdAt: string;
+      }>;
+    }>('/api/admin/batches'),
+
+  getAuditLogs: () =>
+    request<{
+      logs: Array<{
+        id: number;
+        actorUsername: string;
+        actorRole: string;
+        action: string;
+        targetType: string;
+        targetId: string;
+        detail: unknown;
+        ipAddress: string | null;
+        createdAt: string;
+      }>;
+    }>('/api/admin/audit-logs'),
+
+  runCacheDrill: () =>
+    request<{
+      drill: {
+        penetrationBlockedDelta: number;
+        singleFlightCoalescedDelta: number;
+        dbQueriesSavedDelta: number;
+      };
+      metrics: CacheDefenseMetrics;
+    }>('/api/admin/cache/drill', { method: 'POST' }),
+
+  rebuildBloomFilter: () =>
+    request<{ ok: boolean; warmed: { products: number; orders: number }; metrics: CacheDefenseMetrics }>(
+      '/api/admin/cache/rebuild-bloom',
+      { method: 'POST' }
+    ),
+};

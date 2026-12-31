@@ -1,0 +1,570 @@
+import { Router } from 'express';
+import multer from 'multer';
+import { z } from 'zod';
+import { requireAdmin, type AuthenticatedRequest } from '../security/auth.js';
+import { getClientIp } from '../cache/rateLimiter.js';
+import {
+  AdminError,
+  batchConfigureProducts,
+  buildExcelTemplateBuffer,
+  createProduct,
+  getAdminOverview,
+  importExcelCardKeys,
+  listAdminCardKeys,
+  listAdminOrders,
+  listAdminProducts,
+  listAdminUsers,
+  listAuditLogs,
+  listImportBatches,
+  revealCardKeyPlaintext,
+  updateProduct,
+  voidAvailableCardKeys,
+} from '../services/adminService.js';
+import { getProductByIdOrSku, warmUpBloomFilter } from '../services/catalogService.js';
+import { cacheGuard } from '../cache/cacheGuard.js';
+import { AlipayConfigError } from '../services/alipayConfig.js';
+import {
+  AlipayServiceError,
+  closeAlipayTradeAndCancelOrder,
+  queryAlipayAndSyncOrder,
+  queryAlipayRefundStatus,
+  refundAlipayOrder,
+} from '../services/alipayService.js';
+import { OrderError, fetchOrderRefunds } from '../services/orderService.js';
+import {
+  EmailServiceError,
+  getEmailRuntimeStatus,
+  resendOrderEmailByOrderNo,
+  sendAdminTestEmail,
+} from '../services/emailService.js';
+import { pool } from '../db/pool.js';
+import type { RowDataPacket } from 'mysql2/promise';
+
+export const adminRoutes = Router();
+
+// Every admin route requires authenticated admin JWT cookie
+adminRoutes.use(requireAdmin);
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 5 * 1024 * 1024, // 5 MB max
+    files: 1,
+  },
+});
+
+const productCreateSchema = z.object({
+  skuCode: z
+    .string()
+    .trim()
+    .min(2)
+    .max(64)
+    .regex(/^[A-Za-z0-9_-]+$/, '商品编码仅支持字母、数字、下划线和短横线'),
+  name: z.string().trim().min(2).max(160),
+  category: z.string().trim().min(1).max(64).default('通用凭证'),
+  description: z.string().trim().max(500).default(''),
+  deliveryNote: z.string().trim().max(300).default('付款成功后系统实时自动发放卡密。'),
+  priceCents: z.coerce.number().int().min(1).max(10_000_000),
+  maxPerOrder: z.coerce.number().int().min(1).max(500).default(10),
+  status: z.enum(['active', 'inactive']).default('active'),
+  initialStockCount: z.coerce.number().int().min(0).max(5000).default(0),
+  initialKeys: z.array(z.string().trim().max(128)).max(5000).optional(),
+});
+
+const productUpdateSchema = productCreateSchema
+  .omit({ skuCode: true, initialStockCount: true, initialKeys: true })
+  .partial();
+
+const batchProductSchema = z.object({
+  productIds: z.array(z.coerce.number().int().positive()).min(1).max(100),
+  status: z.enum(['active', 'inactive']).optional(),
+  category: z.string().trim().min(1).max(64).optional(),
+  priceCents: z.coerce.number().int().min(1).max(10_000_000).optional(),
+  maxPerOrder: z.coerce.number().int().min(1).max(500).optional(),
+});
+
+const voidKeysSchema = z.object({
+  cardKeyIds: z.array(z.coerce.number().int().positive()).min(1).max(500),
+});
+
+const refundSchema = z.object({
+  refundAmountCents: z.coerce.number().int().min(1, '退款金额须至少为 1 分'),
+  refundReason: z.string().trim().max(250).default('管理员后台发起退款'),
+  outRequestNo: z.string().trim().max(64).optional(),
+});
+
+const refundQuerySchema = z.object({
+  outRequestNo: z.string().trim().min(4, '请提供退款请求号 out_request_no').max(64),
+});
+
+const testEmailSchema = z.object({
+  recipientEmail: z.string().trim().email('请输入有效的测试收件邮箱').max(160),
+});
+
+adminRoutes.get('/email/status', (_req, res) => {
+  res.json(getEmailRuntimeStatus());
+});
+
+adminRoutes.post('/email/test', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const parsed = testEmailSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? '收件邮箱格式无效',
+      });
+      return;
+    }
+    const result = await sendAdminTestEmail({
+      recipientEmail: parsed.data.recipientEmail,
+      admin: req.user!,
+      ipAddress: getClientIp(req),
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof EmailServiceError) {
+      res.status(err.statusCode).json({ error: err.code, message: err.message });
+      return;
+    }
+    next(err);
+  }
+});
+
+adminRoutes.get('/overview', async (_req, res, next) => {
+  try {
+    const data = await getAdminOverview();
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRoutes.get('/orders', async (req, res, next) => {
+  try {
+    const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const page = req.query.page !== undefined ? Number(req.query.page) : undefined;
+    const pageSize = req.query.pageSize !== undefined ? Number(req.query.pageSize) : undefined;
+    const limit = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
+    const offset = req.query.offset !== undefined ? Number(req.query.offset) : undefined;
+    const data = await listAdminOrders({ status, search, page, pageSize, limit, offset });
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Admin Alipay lifecycle operations: Query / Close / Refund / Refund Query
+adminRoutes.post('/orders/:orderNo/query', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const orderNo = Array.isArray(req.params.orderNo) ? req.params.orderNo[0] : req.params.orderNo;
+    const result = await queryAlipayAndSyncOrder({
+      orderNo,
+      user: req.user,
+      bypassOwnershipCheck: true,
+      ipAddress: getClientIp(req),
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof OrderError || err instanceof AlipayServiceError) {
+      res.status(err.statusCode).json({ error: err.code, message: err.message });
+      return;
+    }
+    if (err instanceof AlipayConfigError) {
+      res.status(503).json({ error: err.code, message: err.message });
+      return;
+    }
+    next(err);
+  }
+});
+
+adminRoutes.post('/orders/:orderNo/close', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const orderNo = Array.isArray(req.params.orderNo) ? req.params.orderNo[0] : req.params.orderNo;
+    const result = await closeAlipayTradeAndCancelOrder({
+      orderNo,
+      user: req.user,
+      ipAddress: getClientIp(req),
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof OrderError || err instanceof AlipayServiceError) {
+      res.status(err.statusCode).json({ error: err.code, message: err.message });
+      return;
+    }
+    if (err instanceof AlipayConfigError) {
+      res.status(503).json({ error: err.code, message: err.message });
+      return;
+    }
+    next(err);
+  }
+});
+
+adminRoutes.get('/orders/:orderNo/refunds', async (req, res, next) => {
+  try {
+    const orderNo = Array.isArray(req.params.orderNo) ? req.params.orderNo[0] : req.params.orderNo;
+    const [rows] = await pool.query<RowDataPacket[]>(
+      'SELECT id FROM orders WHERE order_no = ? LIMIT 1',
+      [orderNo.toUpperCase()]
+    );
+    if (!rows[0]) {
+      res.status(404).json({ error: 'ORDER_NOT_FOUND', message: '订单不存在' });
+      return;
+    }
+    const refunds = await fetchOrderRefunds(Number(rows[0].id));
+    res.json({ refunds });
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRoutes.post('/orders/:orderNo/refund', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const orderNo = Array.isArray(req.params.orderNo) ? req.params.orderNo[0] : req.params.orderNo;
+    const parsed = refundSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? '退款参数无效',
+      });
+      return;
+    }
+    const result = await refundAlipayOrder({
+      orderNo,
+      ...parsed.data,
+      admin: req.user!,
+      ipAddress: getClientIp(req),
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof OrderError || err instanceof AlipayServiceError) {
+      res.status(err.statusCode).json({ error: err.code, message: err.message });
+      return;
+    }
+    if (err instanceof AlipayConfigError) {
+      res.status(503).json({ error: err.code, message: err.message });
+      return;
+    }
+    next(err);
+  }
+});
+
+adminRoutes.post('/orders/:orderNo/refund-query', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const orderNo = Array.isArray(req.params.orderNo) ? req.params.orderNo[0] : req.params.orderNo;
+    const parsed = refundQuerySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? '缺少退款请求号',
+      });
+      return;
+    }
+    const result = await queryAlipayRefundStatus({
+      orderNo,
+      outRequestNo: parsed.data.outRequestNo,
+      admin: req.user!,
+      ipAddress: getClientIp(req),
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof OrderError || err instanceof AlipayServiceError) {
+      res.status(err.statusCode).json({ error: err.code, message: err.message });
+      return;
+    }
+    if (err instanceof AlipayConfigError) {
+      res.status(503).json({ error: err.code, message: err.message });
+      return;
+    }
+    next(err);
+  }
+});
+
+adminRoutes.post('/orders/:orderNo/resend-email', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const orderNo = Array.isArray(req.params.orderNo) ? req.params.orderNo[0] : req.params.orderNo;
+    const result = await resendOrderEmailByOrderNo({
+      orderNo,
+      admin: req.user!,
+      ipAddress: getClientIp(req),
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof EmailServiceError) {
+      res.status(err.statusCode).json({ error: err.code, message: err.message });
+      return;
+    }
+    next(err);
+  }
+});
+
+adminRoutes.get('/users', async (_req, res, next) => {
+  try {
+    const users = await listAdminUsers();
+    res.json({ users });
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRoutes.get('/products', async (req, res, next) => {
+  try {
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+    const page = req.query.page !== undefined ? Number(req.query.page) : undefined;
+    const pageSize = req.query.pageSize !== undefined ? Number(req.query.pageSize) : undefined;
+    const data = await listAdminProducts({ search, status, page, pageSize });
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRoutes.post('/products', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const parsed = productCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? '商品参数无效',
+      });
+      return;
+    }
+    const product = await createProduct(parsed.data, req.user!, getClientIp(req));
+    res.status(201).json({ product });
+  } catch (err) {
+    if (err instanceof AdminError) {
+      res.status(err.statusCode).json({ error: err.code, message: err.message });
+      return;
+    }
+    next(err);
+  }
+});
+
+adminRoutes.patch('/products/batch', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const parsed = batchProductSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? '批量设置参数无效',
+      });
+      return;
+    }
+    const result = await batchConfigureProducts(parsed.data, req.user!, getClientIp(req));
+    res.json(result);
+  } catch (err) {
+    if (err instanceof AdminError) {
+      res.status(err.statusCode).json({ error: err.code, message: err.message });
+      return;
+    }
+    next(err);
+  }
+});
+
+adminRoutes.patch('/products/:id', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const rawId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    const id = Number(rawId);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'INVALID_ID', message: '商品 ID 无效' });
+      return;
+    }
+    const parsed = productUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? '修改参数无效',
+      });
+      return;
+    }
+    const product = await updateProduct(id, parsed.data, req.user!, getClientIp(req));
+    res.json({ product });
+  } catch (err) {
+    if (err instanceof AdminError) {
+      res.status(err.statusCode).json({ error: err.code, message: err.message });
+      return;
+    }
+    next(err);
+  }
+});
+
+adminRoutes.get('/keys', async (req, res, next) => {
+  try {
+    const productId = req.query.productId ? Number(req.query.productId) : undefined;
+    const skuSearch = typeof req.query.skuSearch === 'string' ? req.query.skuSearch : undefined;
+    const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+    const batchNo = typeof req.query.batchNo === 'string' ? req.query.batchNo : undefined;
+    const page = req.query.page !== undefined ? Number(req.query.page) : undefined;
+    const pageSize = req.query.pageSize !== undefined ? Number(req.query.pageSize) : undefined;
+    const limit = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
+    const offset = req.query.offset !== undefined ? Number(req.query.offset) : undefined;
+
+    const data = await listAdminCardKeys({
+      productId,
+      skuSearch,
+      status,
+      batchNo,
+      page,
+      pageSize,
+      limit,
+      offset,
+    });
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRoutes.post('/keys/:id/reveal', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const rawId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    const id = Number(rawId);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'INVALID_ID', message: '卡密 ID 无效' });
+      return;
+    }
+    const revealed = await revealCardKeyPlaintext(id, req.user!, getClientIp(req));
+    res.json(revealed);
+  } catch (err) {
+    if (err instanceof AdminError) {
+      res.status(err.statusCode).json({ error: err.code, message: err.message });
+      return;
+    }
+    next(err);
+  }
+});
+
+adminRoutes.post('/keys/void', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const parsed = voidKeysSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', message: '请选择要作废的卡密' });
+      return;
+    }
+    const result = await voidAvailableCardKeys(parsed.data.cardKeyIds, req.user!, getClientIp(req));
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRoutes.get('/excel/template', async (req, res, next) => {
+  try {
+    const mode = req.query.mode === 'single_sku' ? 'single_sku' : 'multi_sku_upsert';
+    const buf = await buildExcelTemplateBuffer(mode);
+    const filename =
+      mode === 'single_sku'
+        ? 'keyvault-single-sku-template.xlsx'
+        : 'keyvault-batch-sku-keys-template.xlsx';
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(buf);
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRoutes.post(
+  '/excel/import',
+  upload.single('file'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (!req.file) {
+        res.status(400).json({ error: 'FILE_REQUIRED', message: '请上传 .xlsx 或 .csv 文件' });
+        return;
+      }
+
+      const mode = req.body.mode === 'single_sku' ? 'single_sku' : 'multi_sku_upsert';
+      const targetProductId = req.body.targetProductId ? Number(req.body.targetProductId) : undefined;
+      const dryRun = req.body.dryRun === 'true' || req.body.dryRun === true;
+
+      const report = await importExcelCardKeys({
+        fileBuffer: req.file.buffer,
+        filename: req.file.originalname,
+        mode,
+        targetProductId,
+        dryRun,
+        admin: req.user!,
+        ip: getClientIp(req),
+      });
+
+      res.json({ report });
+    } catch (err) {
+      if (err instanceof AdminError) {
+        res.status(err.statusCode).json({ error: err.code, message: err.message });
+        return;
+      }
+      next(err);
+    }
+  }
+);
+
+adminRoutes.get('/batches', async (_req, res, next) => {
+  try {
+    const batches = await listImportBatches();
+    res.json({ batches });
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRoutes.get('/audit-logs', async (_req, res, next) => {
+  try {
+    const logs = await listAuditLogs(80);
+    res.json({ logs });
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRoutes.get('/cache/stats', (_req, res) => {
+  res.json({ metrics: cacheGuard.getMetrics() });
+});
+
+adminRoutes.post('/cache/rebuild-bloom', async (_req, res, next) => {
+  try {
+    const stats = await warmUpBloomFilter();
+    res.json({ ok: true, warmed: stats, metrics: cacheGuard.getMetrics() });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Safe built-in diagnostic drill in Admin Console so operators can verify
+ * anti-penetration (Bloom Filter) & anti-breakdown (SingleFlight) live in real time.
+ */
+adminRoutes.post('/cache/drill', async (_req, res, next) => {
+  try {
+    const before = cacheGuard.getMetrics();
+    // 1. Fire 20 bogus non-existent SKU lookups -> blocked at Bloom Filter with 0 DB hits
+    const bogusCalls = Array.from({ length: 20 }, (_, i) =>
+      getProductByIdOrSku(`NONEXISTENT-PROBE-${Date.now()}-${i}`)
+    );
+    await Promise.all(bogusCalls);
+
+    // 2. Evict hot product #1 cache and fire 15 simultaneous misses -> SingleFlight coalesces into 1 DB read
+    await cacheGuard.invalidate('product:id:1');
+    const hotBurst = Array.from({ length: 15 }, () => getProductByIdOrSku('1'));
+    await Promise.all(hotBurst);
+
+    const after = cacheGuard.getMetrics();
+    res.json({
+      drill: {
+        penetrationBlockedDelta:
+          after.bloomRejectedPenetrations - before.bloomRejectedPenetrations,
+        singleFlightCoalescedDelta:
+          after.singleFlightCoalescedBreakdown - before.singleFlightCoalescedBreakdown,
+        dbQueriesSavedDelta: after.dbQueriesSaved - before.dbQueriesSaved,
+      },
+      metrics: after,
+    });
+  } catch (err) {
+    next(err);
+  }
+});

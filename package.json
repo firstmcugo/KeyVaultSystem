@@ -1,0 +1,15 @@
+{
+  "name": "keyvault-card-trading",
+  "version": "1.0.0",
+  "private": true,
+  "description": "High-trust digital card-key trading & auto-delivery platform with MySQL 8.0, multi-layer cache protection, SSE live stock sync, and Excel batch ingestion.",
+  "scripts": {
+    "install:all": "pnpm --dir server install && pnpm --dir client install",
+    "db:init": "pnpm --dir server run db:init",
+    "dev:server": "pnpm --dir server run dev",
+    "dev:client": "pnpm --dir client run dev",
+    "build": "pnpm --dir server run build && pnpm --dir client run build",
+    "test": "node --test test/alipay.test.mjs",
+    "test:server": "pnpm --dir server run test"
+  }
+}

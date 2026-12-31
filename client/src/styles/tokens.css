@@ -1,0 +1,91 @@
+/* ==========================================================================
+   KEYVAULT Design System Tokens — Anchored to `apple-hig` (Apple Store)
+   SF Pro typography, generous breathing space, #FFFFFF / #F5F5F7 surfaces,
+   #D2D2D7 hairlines, soft diffused elevation, restrained #0071E3 accent.
+   ========================================================================== */
+
+:root {
+  /* Apple HIG Palette */
+  --kv-ground: #f5f5f7;
+  --kv-ground-recessed: #ebebef;
+  --kv-surface: #ffffff;
+  --kv-surface-hover: #fbfbfd;
+  --kv-surface-subtle: #f5f5f7;
+  --kv-glass: rgba(255, 255, 255, 0.78);
+
+  --kv-ink: #1d1d1f;
+  --kv-ink-secondary: #424245;
+  --kv-ink-muted: #86868b;
+
+  --kv-border: #d2d2d7;
+  --kv-border-subtle: rgba(29, 29, 31, 0.08);
+  --kv-border-strong: #1d1d1f;
+
+  /* Single Functional Accent: Apple System Blue */
+  --kv-accent: #0071e3;
+  --kv-accent-hover: #0077ed;
+  --kv-accent-subtle: rgba(0, 113, 227, 0.06);
+  --kv-accent-ring: rgba(0, 113, 227, 0.24);
+
+  /* Semantic Status Colors (Apple HIG, used strictly on LED dots & status pills) */
+  --kv-led-ok: #1d8348;
+  --kv-led-ok-bg: #eaf7ef;
+  --kv-led-warn: #b26a00;
+  --kv-led-warn-bg: #fff6e5;
+  --kv-led-off: #d70015;
+  --kv-led-off-bg: #fdecec;
+
+  /* Typography — SF Pro Display / Text with Inter Tight & PingFang/Noto Sans SC fallback */
+  --kv-font-display: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter Tight', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', sans-serif;
+  --kv-font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter Tight', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', sans-serif;
+  --kv-font-mono: 'SF Mono', ui-monospace, 'IBM Plex Mono', Consolas, monospace;
+
+  /* Spacing ladder */
+  --kv-space-1: 4px;
+  --kv-space-2: 8px;
+  --kv-space-3: 12px;
+  --kv-space-4: 16px;
+  --kv-space-5: 24px;
+  --kv-space-6: 32px;
+  --kv-space-7: 48px;
+  --kv-space-8: 64px;
+
+  /* Apple HIG Radius Grammar: 12 / 18 / 22 */
+  --kv-radius-control: 12px;
+  --kv-radius-card: 18px;
+  --kv-radius-panel: 22px;
+
+  /* Soft Apple Store Elevation (barely visible, tactile depth) */
+  --kv-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.035);
+  --kv-shadow-hover: 0 2px 6px rgba(0, 0, 0, 0.05), 0 12px 30px rgba(0, 0, 0, 0.055);
+  --kv-shadow-float: 0 4px 16px rgba(0, 0, 0, 0.08), 0 16px 40px rgba(0, 0, 0, 0.06);
+
+  /* Motion — Expo-out, smooth and restrained, never bouncy */
+  --kv-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --kv-duration-fast: 180ms;
+  --kv-duration-base: 320ms;
+
+  /* Density controls */
+  --kv-pad-cell-y: 12px;
+  --kv-pad-cell-x: 16px;
+}
+
+[data-surface='white'] {
+  --kv-ground: #ffffff;
+  --kv-ground-recessed: #f5f5f7;
+  --kv-surface: #ffffff;
+  --kv-surface-hover: #fbfbfd;
+  --kv-surface-subtle: #f5f5f7;
+}
+
+[data-density='compact'] {
+  --kv-pad-cell-y: 8px;
+  --kv-pad-cell-x: 12px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --kv-duration-fast: 0ms;
+    --kv-duration-base: 0ms;
+  }
+}
