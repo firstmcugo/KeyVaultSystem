@@ -9,6 +9,11 @@ import {
   orderStatusLabel,
 } from '../utils/format';
 import { submitAlipayPaymentHtml } from '../utils/alipayLauncher';
+import {
+  CARD_KEY_USAGE_URL,
+  CardKeyUsageBox,
+  isOrderPurchaseCompleted,
+} from './CardKeyUsageBox';
 
 export type OrderManageSubTab = 'completed' | 'pending';
 
@@ -232,6 +237,7 @@ export function OrderManageView({
       `商品: ${ord.productName} (${ord.skuCode})`,
       `数量: ${ord.quantity} 张 | 实付: ${formatYuan(ord.totalAmountCents)}`,
       `发货时间: ${formatTime(ord.deliveredAt)}`,
+      `卡密使用地址: ${CARD_KEY_USAGE_URL}`,
       `----------------------------------------`,
       ...ord.deliveredKeys.map((k, i) => `${i + 1}. ${k.keyCode}`),
     ];
@@ -297,7 +303,7 @@ export function OrderManageView({
       </div>
 
       {/* Secondary Menu: Completed Orders / Pending Payment Orders */}
-      <div className="kv-segment-bar" role="tablist" aria-label="订单管理二级菜单">
+      <div className="kv-segment-bar is-two-col" role="tablist" aria-label="订单管理二级菜单">
         <button
           type="button"
           role="tab"
@@ -430,17 +436,7 @@ export function OrderManageView({
                       </div>
                     </div>
 
-                    <div
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
-                        gap: 10,
-                        padding: '10px 12px',
-                        borderRadius: 'var(--kv-radius-control)',
-                        background: 'var(--kv-surface)',
-                        border: '1px solid var(--kv-border-subtle)',
-                      }}
-                    >
+                    <div className="kv-order-meta-grid">
                       <div>
                         <div className="kv-label">商品规格</div>
                         <div style={{ fontSize: 14, fontWeight: 500, marginTop: 2 }}>
@@ -458,7 +454,10 @@ export function OrderManageView({
                       </div>
                       <div>
                         <div className="kv-label">接收邮箱</div>
-                        <div className="mono" style={{ fontSize: 12.5, marginTop: 4 }}>
+                        <div
+                          className="mono"
+                          style={{ fontSize: 12.5, marginTop: 4, overflowWrap: 'anywhere' }}
+                        >
                           {ord.contactEmail}
                         </div>
                       </div>
@@ -482,7 +481,7 @@ export function OrderManageView({
                       </div>
                     )}
 
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                    <div className="kv-order-actions">
                       <button
                         type="button"
                         className="kv-btn kv-btn-primary kv-btn-sm"
@@ -600,17 +599,7 @@ export function OrderManageView({
                       </span>
                     </div>
 
-                    <div
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
-                        gap: 10,
-                        padding: '10px 12px',
-                        borderRadius: 'var(--kv-radius-control)',
-                        background: 'var(--kv-surface)',
-                        border: '1px solid var(--kv-border-subtle)',
-                      }}
-                    >
+                    <div className="kv-order-meta-grid">
                       <div>
                         <div className="kv-label">商品规格</div>
                         <div style={{ fontSize: 14, fontWeight: 500, marginTop: 2 }}>
@@ -634,22 +623,20 @@ export function OrderManageView({
                       </div>
                       <div>
                         <div className="kv-label">接收邮箱</div>
-                        <div className="mono" style={{ fontSize: 12.5, marginTop: 4 }}>
+                        <div
+                          className="mono"
+                          style={{ fontSize: 12.5, marginTop: 4, overflowWrap: 'anywhere' }}
+                        >
                           {ord.contactEmail}
                         </div>
                       </div>
                     </div>
 
+                    {isOrderPurchaseCompleted(ord) && <CardKeyUsageBox />}
+
                     {ord.deliveredKeys && ord.deliveredKeys.length > 0 && (
                       <div>
-                        <div
-                          style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            marginBottom: 8,
-                          }}
-                        >
+                        <div className="kv-key-header">
                           <span className="kv-label">
                             已发放卡密明文（共 {ord.deliveredKeys.length} 张）
                           </span>

@@ -36,6 +36,9 @@ for (const candidate of [
   }
 }
 
+export const CARD_KEY_USAGE_URL = 'https://www.geminipass.si';
+export const DEFAULT_EMAIL_SITE_URL = 'http://taotaoky.duckdns.org';
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
@@ -83,6 +86,7 @@ const envSchema = z.object({
   ALIPAY_NOTIFY_URL: z.string().optional().default(''),
 
   // SMTP Email Delivery (Order Confirmation & Card-Key Delivery)
+  EMAIL_SITE_URL: z.string().trim().optional().default('http://taotaoky.duckdns.org'),
   SMTP_HOST: z.string().trim().optional().default(''),
   SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(465),
   SMTP_SECURE: z.enum(['true', 'false', '']).optional().default(''),

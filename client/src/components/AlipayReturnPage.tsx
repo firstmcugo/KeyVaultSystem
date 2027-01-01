@@ -9,6 +9,11 @@ import {
   orderStatusLabel,
 } from '../utils/format';
 import { clearPendingAlipayReturn } from '../utils/alipayLauncher';
+import {
+  CARD_KEY_USAGE_URL,
+  CardKeyUsageBox,
+  isOrderPurchaseCompleted,
+} from './CardKeyUsageBox';
 
 interface AlipayReturnPageProps {
   onGoStore: () => void;
@@ -123,7 +128,7 @@ export function AlipayReturnPage({
               <div className="kv-alert">
                 当前未携带支付宝同步回跳参数。若你已完成支付宝付款，请通过「查单提取」输入订单号和提取密码向服务端查询并领取卡密。
               </div>
-              <div style={{ display: 'flex', gap: 10 }}>
+              <div className="kv-return-actions">
                 <button type="button" className="kv-btn kv-btn-primary" onClick={onGoStore}>
                   返回发卡柜台
                 </button>
@@ -141,7 +146,7 @@ export function AlipayReturnPage({
               <div className="kv-alert kv-alert-error" role="alert">
                 {errorMsg}
               </div>
-              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              <div className="kv-return-actions">
                 <button
                   type="button"
                   className="kv-btn kv-btn-primary"
@@ -224,16 +229,13 @@ export function AlipayReturnPage({
                 )}
               </div>
 
+              {(result.businessState === 'PAID' || isOrderPurchaseCompleted(result.order)) && (
+                <CardKeyUsageBox />
+              )}
+
               {result.order.deliveredKeys && result.order.deliveredKeys.length > 0 && (
                 <div>
-                  <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      marginBottom: 8,
-                    }}
-                  >
+                  <div className="kv-key-header">
                     <span className="kv-label">自动发放的卡密明文</span>
                     <div style={{ display: 'flex', gap: 6 }}>
                       <button
@@ -257,6 +259,7 @@ export function AlipayReturnPage({
                             `订单号: ${result.order.orderNo}`,
                             `支付宝交易号: ${result.order.paymentTradeNo ?? ''}`,
                             `发货时间: ${formatTime(result.order.deliveredAt)}`,
+                            `卡密使用地址: ${CARD_KEY_USAGE_URL}`,
                             `----------------------------------------`,
                             ...result.order.deliveredKeys!.map((k, i) => `${i + 1}. ${k.keyCode}`),
                           ];
@@ -284,7 +287,7 @@ export function AlipayReturnPage({
                 </div>
               )}
 
-              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              <div className="kv-return-actions">
                 {result.businessState !== 'PAID' && (
                   <button
                     type="button"

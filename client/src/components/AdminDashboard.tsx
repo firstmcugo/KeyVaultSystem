@@ -712,7 +712,7 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                   MODE: {overview.cacheMetrics.mode.toUpperCase()}
                 </span>
               </div>
-              <div style={{ display: 'flex', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   className="kv-btn kv-btn-subtle kv-btn-sm"
@@ -876,7 +876,7 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                 </div>
                 <form
                   onSubmit={(e) => void handleSendTestEmail(e)}
-                  style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}
+                  className="kv-admin-toolbar"
                 >
                   <input
                     type="email"
@@ -912,7 +912,7 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                   setOrderPage(1);
                   setOrderSearch(orderSearchInput.trim());
                 }}
-                style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}
+                className="kv-admin-toolbar"
               >
                 <select
                   className="kv-select"
@@ -1212,7 +1212,7 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                 <span className="kv-panel-title">
                   商品 SKU 规格管理与批量配置（共 {skuPageData.total} 项 · 已勾选 {selectedSkuIds.length} 项）
                 </span>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <div className="kv-admin-toolbar">
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
@@ -1220,7 +1220,7 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                       setSelectedSkuIds([]);
                       setSkuSearch(skuSearchInput.trim());
                     }}
-                    style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}
+                    className="kv-admin-toolbar-group"
                   >
                     <input
                       className="kv-input"
@@ -1265,23 +1265,11 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                 </div>
               </div>
 
-              <div
-                className="kv-pin"
-                style={{
-                  padding: '12px var(--kv-space-5)',
-                  borderBottom: '1px solid var(--kv-border-subtle)',
-                  background: 'var(--kv-surface)',
-                  display: 'flex',
-                  gap: 8,
-                  flexWrap: 'wrap',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                }}
-              >
+              <div className="kv-pin kv-batch-bar">
                 <span style={{ fontSize: 12.5, color: 'var(--kv-ink-secondary)' }}>
                   勾选下方商品后可一键批量调整上架状态、分类、单价或限购：
                 </span>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <div className="kv-batch-controls">
                   <select
                     className="kv-select"
                     style={{ width: 120, height: 32 }}
@@ -1664,7 +1652,7 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
             <section className="kv-panel kv-scroll-panel">
               <div className="kv-panel-head">
                 <span className="kv-panel-title">卡密库存明细池（共 {keysData.total} 张）</span>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <div className="kv-admin-toolbar">
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
@@ -1672,7 +1660,7 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                       setSelectedKeyIds([]);
                       setKeySkuSearch(keySkuSearchInput.trim());
                     }}
-                    style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}
+                    className="kv-admin-toolbar-group"
                   >
                     <input
                       className="kv-input mono"
@@ -1890,7 +1878,7 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
       {/* TAB 4: EXCEL BATCH UPLOAD CENTER (Secondary Sub-Tabs) */}
       {tab === 'excel' && (
         <div className="kv-page-flex">
-          <div className="kv-segment-bar" role="tablist" aria-label="Excel 批量上传子页面">
+          <div className="kv-segment-bar is-two-col" role="tablist" aria-label="Excel 批量上传子页面">
             <button
               type="button"
               role="tab"
@@ -1935,8 +1923,8 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
             </div>
 
             <div className="kv-panel-body kv-scroll-body" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-              <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-                <div className="kv-field" style={{ minWidth: 260 }}>
+              <div className="kv-excel-selects">
+                <div className="kv-field kv-excel-select-field">
                   <label className="kv-label">导入模式</label>
                   <select
                     className="kv-select"
@@ -1954,7 +1942,7 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                 </div>
 
                 {excelMode === 'single_sku' && (
-                  <div className="kv-field" style={{ minWidth: 260 }}>
+                  <div className="kv-field kv-excel-select-field">
                     <label className="kv-label">目标商品 SKU</label>
                     <select
                       className="kv-select"
@@ -2218,7 +2206,15 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
 
       {/* Alipay Refund & Refund Query Modal */}
       {refundOrderTarget && (
-        <div className="kv-modal-backdrop" role="dialog" aria-modal="true" aria-label="支付宝退款与退款查询">
+        <div
+          className="kv-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="支付宝退款与退款查询"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setRefundOrderTarget(null);
+          }}
+        >
           <div className="kv-modal" style={{ maxWidth: 560 }}>
             <div className="kv-panel-head">
               <span className="kv-panel-title">
@@ -2256,7 +2252,7 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                 </div>
               ) : (
                 <form onSubmit={handleSubmitRefund} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <div className="kv-form-grid-2">
                     <div className="kv-field">
                       <label className="kv-label">退款金额（元）</label>
                       <input

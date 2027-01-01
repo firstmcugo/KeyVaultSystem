@@ -33,7 +33,15 @@ export function AuthModal({ onClose, onSuccess }: AuthModalProps) {
   };
 
   return (
-    <div className="kv-modal-backdrop" role="dialog" aria-modal="true" aria-label="账号认证">
+    <div
+      className="kv-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="账号认证"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="kv-modal">
         <div className="kv-panel-head">
           <span className="kv-panel-title">{mode === 'login' ? '账号登录' : '注册买家账号'}</span>

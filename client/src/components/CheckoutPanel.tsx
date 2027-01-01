@@ -13,17 +13,27 @@ import {
   formatYuan,
 } from '../utils/format';
 import { submitAlipayPaymentHtml } from '../utils/alipayLauncher';
+import { CARD_KEY_USAGE_URL, CardKeyUsageBox } from './CardKeyUsageBox';
+
+export type CheckoutStep = 'form' | 'pending_payment' | 'delivered';
 
 interface CheckoutPanelProps {
   product: ProductDTO | null;
   user: AuthUser | null;
   onOpenAuth: () => void;
   onRefreshCatalog: () => void;
+  onMobileClose?: () => void;
+  onStepChange?: (step: CheckoutStep) => void;
 }
 
-type CheckoutStep = 'form' | 'pending_payment' | 'delivered';
-
-export function CheckoutPanel({ product, user, onOpenAuth, onRefreshCatalog }: CheckoutPanelProps) {
+export function CheckoutPanel({
+  product,
+  user,
+  onOpenAuth,
+  onRefreshCatalog,
+  onMobileClose,
+  onStepChange,
+}: CheckoutPanelProps) {
   const [quantity, setQuantity] = useState(1);
   const [contactEmail, setContactEmail] = useState(user?.email ?? '');
   const [querySecret, setQuerySecret] = useState('');
@@ -62,6 +72,10 @@ export function CheckoutPanel({ product, user, onOpenAuth, onRefreshCatalog }: C
   }, [product?.id, product?.stockCount, product?.maxPerOrder, quantity]);
 
   useEffect(() => {
+    onStepChange?.(step);
+  }, [step, onStepChange]);
+
+  useEffect(() => {
     if (step !== 'pending_payment' || !activeOrder) return;
     const updateClock = () => {
       const remain = Math.max(
@@ -78,8 +92,18 @@ export function CheckoutPanel({ product, user, onOpenAuth, onRefreshCatalog }: C
   if (!product) {
     return (
       <aside className="kv-panel kv-checkout-panel" aria-label="即时下单终端">
+        <div className="kv-sheet-handle" aria-hidden="true" />
         <div className="kv-checkout-head">
           <span className="kv-panel-title">即时下单终端</span>
+          {onMobileClose && (
+            <button
+              type="button"
+              className="kv-btn kv-btn-subtle kv-btn-sm kv-sheet-close-btn"
+              onClick={onMobileClose}
+            >
+              关闭
+            </button>
+          )}
         </div>
         <div className="kv-checkout-body">
           <p style={{ color: 'var(--kv-ink-muted)', fontSize: 13 }}>
@@ -254,6 +278,7 @@ export function CheckoutPanel({ product, user, onOpenAuth, onRefreshCatalog }: C
       `商品: ${activeOrder.productName} (${activeOrder.skuCode})`,
       `数量: ${activeOrder.quantity} 张 | 实付: ${formatYuan(activeOrder.totalAmountCents)}`,
       `发货时间: ${formatTime(activeOrder.deliveredAt)}`,
+      `卡密使用地址: ${CARD_KEY_USAGE_URL}`,
       `----------------------------------------`,
       ...activeOrder.deliveredKeys.map((k, idx) => `${idx + 1}. ${k.keyCode}`),
     ];
@@ -268,6 +293,7 @@ export function CheckoutPanel({ product, user, onOpenAuth, onRefreshCatalog }: C
 
   return (
     <aside className="kv-panel kv-checkout-panel" aria-label="即时下单与自动发货终端">
+      <div className="kv-sheet-handle" aria-hidden="true" />
       <div className="kv-checkout-head">
         <span className="kv-panel-title">
           {step === 'form'
@@ -276,9 +302,29 @@ export function CheckoutPanel({ product, user, onOpenAuth, onRefreshCatalog }: C
               ? '支付宝收银台状态'
               : '自动发货凭证'}
         </span>
-        <span className="mono" style={{ fontSize: 12, color: 'var(--kv-ink-muted)' }}>
-          {step === 'form' ? product.skuCode : activeOrder?.orderNo}
-        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+          <span
+            className="mono"
+            style={{
+              fontSize: 12,
+              color: 'var(--kv-ink-muted)',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {step === 'form' ? product.skuCode : activeOrder?.orderNo}
+          </span>
+          {onMobileClose && (
+            <button
+              type="button"
+              className="kv-btn kv-btn-subtle kv-btn-sm kv-sheet-close-btn"
+              onClick={onMobileClose}
+            >
+              关闭
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="kv-checkout-body kv-checkout-scroll">
@@ -615,15 +661,10 @@ export function CheckoutPanel({ product, user, onOpenAuth, onRefreshCatalog }: C
                 </div>
               </div>
 
+              <CardKeyUsageBox compact />
+
               <div>
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    marginBottom: 8,
-                  }}
-                >
+                <div className="kv-key-header">
                   <span className="kv-label">自动发放的卡密明文</span>
                   <div style={{ display: 'flex', gap: 6 }}>
                     <button

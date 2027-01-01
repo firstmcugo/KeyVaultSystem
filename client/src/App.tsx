@@ -4,13 +4,14 @@ import { api, ApiError } from './api/client';
 import { TopBar, type ActiveRoute } from './components/TopBar';
 import { StockTickerBar } from './components/StockTickerBar';
 import { ProductSpecRow } from './components/ProductSpecRow';
-import { CheckoutPanel } from './components/CheckoutPanel';
+import { CheckoutPanel, type CheckoutStep } from './components/CheckoutPanel';
 import { OrderLookupView } from './components/OrderLookupView';
 import { OrderManageView, type OrderManageSubTab } from './components/OrderManageView';
 import { AuthModal } from './components/AuthModal';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AlipayReturnPage } from './components/AlipayReturnPage';
 import { TweaksPanel } from './components/TweaksPanel';
+import { formatYuan } from './utils/format';
 import {
   cleanupAlipayOverlay,
   consumePendingAlipayReturn,
@@ -83,6 +84,8 @@ export function App() {
   const [selectedProductId, setSelectedProductId] = useState<number | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string>('全部');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [mobileCheckoutOpen, setMobileCheckoutOpen] = useState(false);
+  const [checkoutStep, setCheckoutStep] = useState<CheckoutStep>('form');
 
   const [flashTick, setFlashTick] = useState(0);
 
@@ -277,8 +280,36 @@ export function App() {
     }
   };
 
+  useEffect(() => {
+    if (route !== 'store') {
+      setMobileCheckoutOpen(false);
+    }
+  }, [route]);
+
+  useEffect(() => {
+    if (!mobileCheckoutOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileCheckoutOpen(false);
+    };
+    const isNarrowViewport = window.matchMedia('(max-width: 900px)').matches;
+    const prevOverflow = document.body.style.overflow;
+    if (isNarrowViewport) {
+      document.body.style.overflow = 'hidden';
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (isNarrowViewport) {
+        document.body.style.overflow = prevOverflow;
+      }
+    };
+  }, [mobileCheckoutOpen]);
+
+  const showMobileBuyBar = route === 'store' && Boolean(selectedProduct);
+  const selectedSoldOut = selectedProduct ? selectedProduct.stockCount <= 0 : true;
+
   return (
-    <div className="kv-shell">
+    <div className={`kv-shell ${showMobileBuyBar ? 'has-mobile-buybar' : ''}`}>
       <TopBar
         activeRoute={route === 'alipay_return' ? 'orders' : route}
         onNavigate={(next) => navigate(next)}
@@ -402,20 +433,76 @@ export function App() {
                           product={prod}
                           selected={prod.id === selectedProductId}
                           flashTick={flashTick}
-                          onSelect={(p) => setSelectedProductId(p.id)}
+                          onSelect={(p) => {
+                            if (p.id === selectedProductId && window.matchMedia('(max-width: 900px)').matches) {
+                              setMobileCheckoutOpen(true);
+                            } else {
+                              setSelectedProductId(p.id);
+                            }
+                          }}
                         />
                       ))
                     )}
                   </div>
                 </section>
 
-                <CheckoutPanel
-                  product={selectedProduct}
-                  user={user}
-                  onOpenAuth={() => setAuthModalOpen(true)}
-                  onRefreshCatalog={() => void fetchCatalog()}
+                <div
+                  className={`kv-checkout-drawer-backdrop ${mobileCheckoutOpen ? 'is-open' : ''}`}
+                  aria-hidden="true"
+                  onClick={() => setMobileCheckoutOpen(false)}
                 />
+                <div className={`kv-checkout-drawer ${mobileCheckoutOpen ? 'is-open' : ''}`}>
+                  <CheckoutPanel
+                    product={selectedProduct}
+                    user={user}
+                    onOpenAuth={() => {
+                      setMobileCheckoutOpen(false);
+                      setAuthModalOpen(true);
+                    }}
+                    onRefreshCatalog={() => void fetchCatalog()}
+                    onMobileClose={() => setMobileCheckoutOpen(false)}
+                    onStepChange={setCheckoutStep}
+                  />
+                </div>
               </div>
+
+              {selectedProduct && (
+                <div className="kv-mobile-buybar" role="region" aria-label="快捷下单栏">
+                  <div className="kv-mobile-buybar-info">
+                    <div className="kv-mobile-buybar-name">{selectedProduct.name}</div>
+                    <div className="kv-mobile-buybar-meta">
+                      <span className="kv-mobile-buybar-price">
+                        {formatYuan(selectedProduct.priceCents)}
+                      </span>
+                      <span
+                        className="mono"
+                        style={{
+                          color: selectedSoldOut ? 'var(--kv-led-off)' : 'var(--kv-led-ok)',
+                        }}
+                      >
+                        {selectedSoldOut ? '余额不足' : `余 ${selectedProduct.stockCount} 张`}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={`kv-btn kv-mobile-buybar-cta ${
+                      checkoutStep !== 'form' || !selectedSoldOut ? 'kv-btn-primary' : 'kv-btn-subtle'
+                    }`}
+                    onClick={() => setMobileCheckoutOpen(true)}
+                  >
+                    {checkoutStep === 'pending_payment'
+                      ? '查看待支付订单'
+                      : checkoutStep === 'delivered'
+                        ? '查看已发卡密'
+                        : selectedSoldOut
+                          ? '查看详情'
+                          : user
+                            ? '立即下单'
+                            : '登录下单'}
+                  </button>
+                </div>
+              )}
             </>
           )}
 

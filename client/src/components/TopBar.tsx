@@ -68,7 +68,7 @@ export function TopBar({
 
         <div className="kv-topbar-right">
           {user ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div className="kv-topbar-account">
               {isAdmin && (
                 <button
                   type="button"
@@ -78,7 +78,7 @@ export function TopBar({
                   {activeRoute === 'admin' ? '返回前台' : '控制台'}
                 </button>
               )}
-              <span className="mono" style={{ fontSize: 12, color: 'var(--kv-ink-secondary)' }}>
+              <span className="mono kv-topbar-username" title={displayAccountLabel}>
                 {displayAccountLabel}
               </span>
               <button

@@ -40,6 +40,11 @@ textarea {
   color: inherit;
 }
 
+button,
+a {
+  -webkit-tap-highlight-color: transparent;
+}
+
 .mono {
   font-family: var(--kv-font-mono);
   font-variant-numeric: tabular-nums;
@@ -155,6 +160,22 @@ textarea {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.kv-topbar-account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.kv-topbar-username {
+  font-size: 12px;
+  color: var(--kv-ink-secondary);
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Status LED */
@@ -967,12 +988,16 @@ textarea {
 
 .kv-kv-row .k {
   color: var(--kv-ink-muted);
+  flex-shrink: 0;
 }
 
 .kv-kv-row .v {
   color: var(--kv-ink);
   font-weight: 500;
   text-align: right;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* Stepper */
@@ -1050,6 +1075,76 @@ textarea {
 }
 
 /* Delivered Key Vault Box */
+.kv-usage-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border: 1px solid rgba(0, 113, 227, 0.22);
+  border-radius: 14px;
+  background: var(--kv-accent-subtle);
+}
+
+.kv-usage-box.is-compact {
+  padding: 10px 12px;
+  gap: 8px;
+}
+
+.kv-usage-box-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.kv-usage-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--kv-ink-secondary);
+}
+
+.kv-usage-link {
+  color: var(--kv-accent);
+  font-size: 13.5px;
+  font-weight: 600;
+  text-decoration: none;
+  word-break: break-all;
+}
+
+.kv-usage-link:hover {
+  text-decoration: underline;
+}
+
+.kv-usage-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.kv-usage-inline {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--kv-border-subtle);
+  font-size: 11.5px;
+  color: var(--kv-ink-secondary);
+}
+
+.kv-usage-inline .kv-usage-link {
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
 .kv-key-box {
   border: 1px solid var(--kv-border);
   border-radius: 14px;
@@ -1335,11 +1430,153 @@ textarea {
 .kv-modal {
   width: 100%;
   max-width: 440px;
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
   background: var(--kv-surface);
   border: 1px solid var(--kv-border-subtle);
   border-radius: var(--kv-radius-panel);
   box-shadow: var(--kv-shadow-float);
   overflow: hidden;
+}
+
+.kv-modal > .kv-panel-head {
+  flex-shrink: 0;
+}
+
+.kv-modal > .kv-panel-body,
+.kv-modal > form.kv-panel-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Shared Responsive Layout Helpers (Desktop defaults; adapted in mobile media queries) */
+.kv-lookup-top-panel {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.kv-lookup-top-panel.has-results {
+  max-height: 48%;
+}
+
+.kv-lookup-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: end;
+}
+
+.kv-order-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--kv-radius-control);
+  background: var(--kv-surface);
+  border: 1px solid var(--kv-border-subtle);
+}
+
+.kv-order-meta-grid.is-flat {
+  padding: 0;
+  border: none;
+  background: transparent;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.kv-order-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.kv-return-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.kv-support-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.kv-key-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.kv-admin-toolbar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.kv-admin-toolbar-group {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.kv-batch-bar {
+  padding: 12px var(--kv-space-5);
+  border-bottom: 1px solid var(--kv-border-subtle);
+  background: var(--kv-surface);
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.kv-batch-controls {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.kv-form-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.kv-excel-selects {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: flex-end;
+}
+
+.kv-excel-select-field {
+  min-width: 260px;
+  flex: 1 1 260px;
+}
+
+/* Mobile Checkout Bottom Sheet & Sticky Buy Bar (transparent on desktop > 900px) */
+.kv-checkout-drawer {
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.kv-checkout-drawer-backdrop,
+.kv-sheet-handle,
+.kv-sheet-close-btn,
+.kv-mobile-buybar {
+  display: none;
 }
 
 /* Tweaks Panel (Floating bottom-right, completely hidden when closed) */
@@ -1373,7 +1610,7 @@ textarea {
   right: 16px;
   bottom: 52px;
   z-index: 50;
-  width: 272px;
+  width: min(272px, calc(100vw - 24px));
   background: var(--kv-surface);
   border: 1px solid var(--kv-border-subtle);
   border-radius: var(--kv-radius-card);
@@ -1391,17 +1628,23 @@ textarea {
   flex-shrink: 0;
 }
 
-/* Responsive Breakpoints (keep outer shell fixed; let stacked columns share vertical height) */
-@media (max-width: 1024px) {
-  .kv-dispatch-strip {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
+/* ==========================================================================
+   Responsive Breakpoints
+   - > 900px: Desktop viewport-locked frame with internal module scrolling
+   - <= 900px: Tablet portrait & Mobile fluid Apple Store experience +
+               Sticky Bottom Buy Bar + Checkout Bottom Sheet Drawer
+   ========================================================================== */
+
+@media (max-width: 1080px) {
   .kv-counter-grid {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1.32fr) minmax(340px, 1fr);
+    gap: 16px;
+  }
+  .kv-brand-sub {
+    display: none;
   }
   .kv-kpi-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .kv-kpi-cell:nth-child(2) {
     border-right: none;
@@ -1412,40 +1655,707 @@ textarea {
   }
 }
 
-@media (max-width: 680px) {
-  .kv-container {
-    padding: 0 var(--kv-space-4);
+@media (max-width: 900px) {
+  /* Unlock natural mobile vertical scroll so stacked panels & soft keyboard never crush UI */
+  html,
+  body,
+  #root {
+    height: auto;
+    min-height: 100%;
+    overflow-y: auto;
+    overflow-x: hidden;
   }
-  .kv-brand-sub,
+
+  .kv-shell {
+    height: auto;
+    min-height: 100vh;
+    min-height: 100dvh;
+    overflow: visible;
+  }
+
+  .kv-main {
+    flex: 1 0 auto;
+    overflow: visible;
+    padding: 12px 0 calc(24px + env(safe-area-inset-bottom));
+  }
+
+  .kv-shell.has-mobile-buybar .kv-main {
+    padding-bottom: calc(92px + env(safe-area-inset-bottom));
+  }
+
+  .kv-page-stage,
+  .kv-page-flex,
+  .kv-scroll-panel,
+  .kv-sku-panel,
+  .kv-lookup-top-panel,
+  .kv-lookup-top-panel.has-results {
+    height: auto;
+    max-height: none;
+    overflow: visible;
+    gap: 12px;
+  }
+
+  .kv-scroll-body,
+  .kv-spec-list {
+    overflow: visible;
+    flex: 0 0 auto;
+  }
+
+  .kv-table-scroll {
+    overflow-x: auto;
+    overflow-y: visible;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .kv-table-scroll .kv-table thead th {
+    position: static;
+  }
+
+  .kv-counter-grid {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto;
+    gap: 0;
+  }
+
+  /* Apple HIG Mobile Checkout Bottom Sheet */
+  .kv-checkout-drawer-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 64;
+    background: rgba(29, 29, 31, 0.42);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--kv-duration-base) var(--kv-ease);
+  }
+
+  .kv-checkout-drawer-backdrop.is-open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .kv-checkout-drawer {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: auto;
+    max-height: 90dvh;
+    z-index: 65;
+    transform: translateY(105%);
+    pointer-events: none;
+    transition: transform var(--kv-duration-base) var(--kv-ease);
+  }
+
+  .kv-checkout-drawer.is-open {
+    transform: translateY(0);
+    pointer-events: auto;
+  }
+
+  .kv-checkout-drawer .kv-checkout-panel {
+    height: auto;
+    max-height: 90dvh;
+    border-radius: 22px 22px 0 0;
+    border-bottom: none;
+    box-shadow: 0 -8px 36px rgba(0, 0, 0, 0.16);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .kv-checkout-drawer .kv-checkout-body {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 14px 18px 18px;
+  }
+
+  .kv-sheet-handle {
+    display: block;
+    width: 38px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(29, 29, 31, 0.18);
+    margin: 8px auto 0;
+    flex-shrink: 0;
+  }
+
+  .kv-sheet-close-btn {
+    display: inline-flex;
+  }
+
+  /* Sticky Bottom Buy Bar for Storefront */
+  .kv-mobile-buybar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 45;
+    padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+    background: rgba(255, 255, 255, 0.92);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    border-top: 1px solid var(--kv-border-subtle);
+    box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.06);
+  }
+
+  .kv-mobile-buybar-info {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .kv-mobile-buybar-name {
+    font-family: var(--kv-font-display);
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--kv-ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .kv-mobile-buybar-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--kv-ink-muted);
+    white-space: nowrap;
+  }
+
+  .kv-mobile-buybar-price {
+    font-family: var(--kv-font-display);
+    font-variant-numeric: tabular-nums;
+    font-size: 15.5px;
+    font-weight: 600;
+    color: var(--kv-ink);
+  }
+
+  .kv-mobile-buybar-cta {
+    flex-shrink: 0;
+    min-height: 44px;
+    padding: 0 20px;
+    border-radius: var(--kv-radius-control);
+    font-size: 14.5px;
+    font-weight: 600;
+  }
+
+  /* Keep Tweaks pill above the mobile buy bar on storefront */
+  .kv-shell.has-mobile-buybar .kv-tweaks-trigger {
+    right: 12px;
+    bottom: calc(80px + env(safe-area-inset-bottom));
+  }
+
+  .kv-shell.has-mobile-buybar .kv-tweaks-panel {
+    right: 12px;
+    bottom: calc(118px + env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 768px) {
+  .kv-container {
+    padding: 0 14px;
+  }
+
+  /* Crisp Two-Row Mobile Frosted TopBar */
+  .kv-topbar-inner {
+    height: auto;
+    padding: 8px 0 9px;
+    flex-wrap: wrap;
+    row-gap: 8px;
+    column-gap: 10px;
+  }
+
+  .kv-brand {
+    order: 1;
+    gap: 8px;
+  }
+
+  .kv-brand-logo {
+    width: 26px;
+    height: 26px;
+  }
+
+  .kv-brand-name {
+    font-size: 15.5px;
+  }
+
+  .kv-topbar-right {
+    order: 2;
+    margin-left: auto;
+    gap: 6px;
+  }
+
+  .kv-topbar-account {
+    gap: 6px;
+  }
+
+  .kv-topbar-username {
+    max-width: 74px;
+    font-size: 11.5px;
+  }
+
+  .kv-nav {
+    order: 3;
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 3px;
+    padding: 3px;
+    border-radius: 12px;
+  }
+
+  .kv-nav-btn {
+    height: 34px;
+    padding: 0 6px;
+    font-size: 13px;
+    border-radius: 9px;
+    text-align: center;
+  }
+
   .kv-sync-pill {
     display: none;
   }
-  .kv-spec-row {
+
+  /* Prevent iOS Safari auto-zoom on form focus */
+  .kv-input,
+  .kv-select,
+  .kv-textarea,
+  .kv-search-input,
+  .kv-stepper input {
+    font-size: 16px;
+  }
+
+  .kv-checkout-fields .kv-input {
+    height: 42px !important;
+  }
+
+  /* Proper Mobile Touch Targets without ballooning compact .kv-btn-sm pills */
+  .kv-btn:not(.kv-btn-sm) {
+    min-height: 44px;
+  }
+
+  .kv-btn-sm {
+    min-height: 34px;
+    height: auto;
+    padding: 6px 12px;
+    font-size: 12.5px;
+  }
+
+  .kv-topbar-right .kv-btn-sm {
+    min-height: 32px;
+    padding: 5px 10px;
+    font-size: 12px;
+  }
+
+  .kv-stepper button {
+    width: 40px;
+    height: 40px;
+  }
+
+  .kv-stepper input {
+    width: 58px;
+    height: 40px;
+  }
+
+  /* Lookup form collapses cleanly */
+  .kv-lookup-form {
     grid-template-columns: 1fr;
-    gap: var(--kv-space-2);
+    gap: 10px;
   }
-  .kv-spec-price-col,
-  .kv-spec-stock-col {
+
+  .kv-lookup-form .kv-btn {
+    width: 100%;
+  }
+
+  /* Panel heads & bodies tightened proportionally */
+  .kv-panel {
+    border-radius: var(--kv-radius-card);
+  }
+
+  .kv-panel-head {
+    padding: 13px 16px;
+    gap: 10px;
+  }
+
+  .kv-panel-body {
+    padding: 14px 16px;
+  }
+
+  .kv-checkout-head {
+    padding: 12px 18px;
+  }
+
+  .kv-sku-header {
+    padding: 13px 16px 12px;
+    gap: 10px;
+  }
+
+  .kv-sku-header-top {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .kv-search-wrap {
+    min-width: 0;
+    max-width: none;
+    width: 100%;
+  }
+
+  .kv-search-input {
+    height: 40px;
+  }
+
+  /* Single-line horizontal swipeable category filter rail */
+  .kv-filter-row {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+    margin: 0 -2px;
+    padding-left: 2px;
+    padding-right: 2px;
+  }
+
+  .kv-filter-row::-webkit-scrollbar,
+  .kv-subnav::-webkit-scrollbar,
+  .kv-segment-bar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .kv-filter-btn {
+    flex-shrink: 0;
+    height: 32px;
+    padding: 0 13px;
+    font-size: 13px;
+  }
+
+  /* Horizontal swipeable admin subnav & segment trays */
+  .kv-subnav {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 2px;
+  }
+
+  .kv-subnav-btn {
+    height: 40px;
+    padding: 0 13px;
+    font-size: 13.5px;
+  }
+
+  .kv-segment-bar {
+    max-width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    align-self: stretch;
+  }
+
+  .kv-segment-bar.is-two-col {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    overflow: visible;
+  }
+
+  .kv-segment-bar.is-two-col .kv-segment-btn {
+    justify-content: center;
+    padding: 0 10px;
+  }
+
+  .kv-segment-btn {
+    flex-shrink: 0;
+    height: 36px;
+    padding: 0 13px;
+    font-size: 13px;
+  }
+
+  /* Admin toolbars & batch config become full-width tidy controls */
+  .kv-admin-toolbar {
+    width: 100%;
+  }
+
+  .kv-admin-toolbar-group {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .kv-admin-toolbar .kv-input,
+  .kv-admin-toolbar .kv-select,
+  .kv-admin-toolbar-group .kv-input,
+  .kv-admin-toolbar-group .kv-select {
+    width: 100% !important;
+    height: 40px !important;
+    flex: 1 1 140px;
+  }
+
+  .kv-batch-bar {
+    padding: 12px 16px;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .kv-batch-controls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+
+  .kv-batch-controls .kv-input,
+  .kv-batch-controls .kv-select {
+    width: 100% !important;
+    height: 40px !important;
+  }
+
+  .kv-batch-controls .kv-btn {
+    grid-column: 1 / -1;
+    width: 100%;
+    min-height: 42px;
+  }
+
+  .kv-excel-select-field {
+    min-width: 0;
+    flex: 1 1 100%;
+    width: 100%;
+  }
+
+  .kv-dropzone {
+    padding: 20px 14px;
+  }
+
+  /* Pagination clean mobile stack */
+  .kv-pagination {
+    padding: 12px 14px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .kv-pagination-meta {
+    justify-content: space-between;
+  }
+
+  .kv-pagination-controls {
+    justify-content: center;
+  }
+
+  .kv-page-btn {
+    min-width: 34px;
+    height: 34px;
+    padding: 0 9px;
+  }
+
+  .kv-page-edge {
+    display: none;
+  }
+
+  /* Table compact readable mobile cells */
+  .kv-table th,
+  .kv-table td {
+    padding: 9px 11px;
+    font-size: 12.5px;
+  }
+}
+
+@media (max-width: 680px) {
+  /* Compact 2-up Metrics + Full-Width Support Banner */
+  .kv-dispatch-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-radius: var(--kv-radius-card);
+  }
+
+  .kv-dispatch-cell {
+    padding: 11px 14px;
+    border-right: 1px solid var(--kv-border-subtle);
+    border-bottom: 1px solid var(--kv-border-subtle);
+  }
+
+  .kv-dispatch-cell:nth-child(2) {
+    border-right: none;
+  }
+
+  .kv-dispatch-cell.kv-dispatch-action {
+    grid-column: 1 / -1;
+    border-right: none;
+    border-bottom: none;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+  }
+
+  .kv-dispatch-action .kv-metric-label {
+    flex-shrink: 0;
+  }
+
+  .kv-dispatch-action .kv-support-cell-row {
+    flex: 1;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .kv-dispatch-action .kv-support-title {
+    font-size: 13.5px;
+  }
+
+  .kv-dispatch-action .kv-support-cta {
+    font-size: 12px;
+  }
+
+  .kv-metric-value {
+    font-size: 22px;
+  }
+
+  /* Keep Admin KPIs as compact 2x2 grid instead of 4 tall rows */
+  .kv-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-radius: var(--kv-radius-card);
+  }
+
+  .kv-kpi-cell {
+    padding: 12px 14px;
+  }
+
+  .kv-kpi-cell .kv-metric-value {
+    font-size: 21px !important;
+  }
+
+  /* Mobile Product Card: Full-width title/desc + side-by-side Price & Stock footer */
+  .kv-spec-list {
+    padding: 10px 12px 14px;
+    gap: 10px;
+  }
+
+  .kv-spec-row {
+    grid-template-columns: 1fr auto;
+    gap: 10px 12px;
+    padding: 14px 14px;
+    border-radius: 16px;
+  }
+
+  .kv-spec-info {
+    grid-column: 1 / -1;
+  }
+
+  .kv-spec-price-col {
     text-align: left;
-    align-items: flex-start;
+    padding-top: 10px;
+    border-top: 1px solid var(--kv-border-subtle);
   }
+
+  .kv-spec-stock-col {
+    text-align: right;
+    align-items: flex-end;
+    padding-top: 10px;
+    border-top: 1px solid var(--kv-border-subtle);
+  }
+
+  .kv-spec-price {
+    font-size: 17.5px;
+  }
+
+  .kv-stock-num {
+    font-size: 16.5px;
+    padding: 1px 4px;
+  }
+
+  /* Checkout form single column inputs on mobile */
   .kv-checkout-input-row {
     grid-template-columns: 1fr;
   }
-  .kv-dispatch-strip,
-  .kv-kpi-grid {
+
+  /* Order cards: 2-column metadata + thumb-friendly action buttons */
+  .kv-order-meta-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .kv-order-actions {
+    justify-content: stretch;
+  }
+
+  .kv-order-actions .kv-btn-primary {
+    flex: 1 1 100%;
+    min-height: 44px;
+    font-size: 14px;
+  }
+
+  .kv-order-actions .kv-btn:not(.kv-btn-primary) {
+    flex: 1 1 calc(50% - 4px);
+    min-height: 40px;
+  }
+
+  .kv-return-actions .kv-btn {
+    flex: 1 1 calc(50% - 5px);
+  }
+
+  .kv-return-actions .kv-btn-primary {
+    flex: 1 1 100%;
+  }
+
+  .kv-key-row {
+    padding: 9px 12px;
+  }
+
+  .kv-key-code {
+    font-size: 12.5px;
+  }
+
+  .kv-key-row .kv-btn {
+    flex-shrink: 0;
+  }
+
+  .kv-usage-box {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .kv-usage-actions {
+    width: 100%;
+  }
+
+  .kv-usage-actions .kv-btn {
+    flex: 1;
+  }
+
+  .kv-modal-backdrop {
+    padding: 12px;
+  }
+
+  .kv-modal {
+    max-height: calc(100dvh - 24px);
+    border-radius: var(--kv-radius-card);
+  }
+}
+
+@media (max-width: 520px) {
+  .kv-form-grid-2 {
     grid-template-columns: 1fr;
   }
-  .kv-dispatch-cell,
-  .kv-kpi-cell {
-    border-right: none;
-    border-bottom: 1px solid var(--kv-border-subtle);
+
+  .kv-support-actions {
+    flex-direction: column;
   }
-  .kv-dispatch-cell:last-child,
-  .kv-kpi-cell:last-child {
-    border-bottom: none;
+}
+
+@media (max-width: 380px) {
+  .kv-dispatch-action .kv-support-title {
+    display: none;
   }
-  .kv-btn {
-    min-height: 44px;
+
+  .kv-order-meta-grid {
+    grid-template-columns: 1fr;
   }
 }

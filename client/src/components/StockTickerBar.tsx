@@ -117,7 +117,7 @@ export function StockTickerBar({
                 </a>
               </div>
 
-              <div style={{ display: 'flex', gap: 10 }}>
+              <div className="kv-support-actions">
                 <button
                   type="button"
                   className="kv-btn kv-btn-subtle"

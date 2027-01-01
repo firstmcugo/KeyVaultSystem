@@ -8,7 +8,11 @@ import type {
   OrderDTO,
   OrderEmailNotificationDTO,
 } from '../../../shared/types.js';
-import { env } from '../config/env.js';
+import {
+  CARD_KEY_USAGE_URL,
+  DEFAULT_EMAIL_SITE_URL,
+  env,
+} from '../config/env.js';
 import { pool } from '../db/pool.js';
 import { decryptCardKey } from '../security/crypto.js';
 import { recordAuditLog } from './authService.js';
@@ -46,7 +50,15 @@ export interface OrderEmailPayload {
   createdAt: string;
   deliveredKeys: DeliveredKeyItem[];
   eventType: OrderEmailEventType;
-  siteUrl: string;
+  siteUrl?: string;
+}
+
+export function resolveEmailSiteUrl(siteUrl?: string): string {
+  const candidate =
+    typeof siteUrl === 'string' && siteUrl.trim().length > 0
+      ? siteUrl.trim()
+      : env.EMAIL_SITE_URL.trim() || DEFAULT_EMAIL_SITE_URL;
+  return candidate.replace(/\/+$/, '');
 }
 
 const MAX_AUTO_RETRY_ATTEMPTS = 3;
@@ -173,7 +185,7 @@ export function buildOrderEmailContent(payload: OrderEmailPayload): RenderedOrde
     ? `[淘淘快递员] 支付成功与自动发卡凭证 - ${payload.orderNo}`
     : `[淘淘快递员] 订单支付成功确认通知 - ${payload.orderNo}`;
 
-  const siteBase = payload.siteUrl.replace(/\/+$/, '');
+  const siteBase = resolveEmailSiteUrl(payload.siteUrl);
   const unitPrice = formatYuanCents(payload.unitPriceCents);
   const totalAmount = formatYuanCents(payload.totalAmountCents);
   const paidTime = formatDateTimeCn(payload.paidAt);
@@ -206,8 +218,9 @@ export function buildOrderEmailContent(payload: OrderEmailPayload): RenderedOrde
     payload.deliveredKeys.forEach((k, idx) => {
       textLines.push(`${idx + 1}. ${k.keyCode}  [备注: ${keyConfidentialityRemark}]`);
     });
+    textLines.push('');
+    textLines.push(`卡密使用地址：${CARD_KEY_USAGE_URL}`);
     if (payload.deliveryNote) {
-      textLines.push('');
       textLines.push(`使用说明：${payload.deliveryNote}`);
     }
   }
@@ -215,6 +228,7 @@ export function buildOrderEmailContent(payload: OrderEmailPayload): RenderedOrde
   textLines.push(
     '',
     '========== 自助查单提示 ==========',
+    `官网地址：${siteBase}`,
     `您可随时访问 ${siteBase} 进入「查单提取」，输入本订单号或本邮箱并配合下单设置的提取密码再次查看与导出 TXT。`,
     '安全提示：请妥善保管卡密与提取密码，勿向他人泄露。本邮件由系统自动发出，请勿直接回复。'
   );
@@ -235,6 +249,9 @@ export function buildOrderEmailContent(payload: OrderEmailPayload): RenderedOrde
             </div>`
             )
             .join('')}
+        </div>
+        <div style="margin-top:12px;padding:10px 14px;background:#F0F7FF;border:1px solid #CFE3FA;border-radius:12px;font-size:13px;line-height:1.6;color:#1D1D1F;">
+          <span style="color:#6E6E73;margin-right:6px;">卡密使用地址：</span><a href="${escapeHtml(CARD_KEY_USAGE_URL)}" target="_blank" rel="noopener noreferrer" style="color:#0071E3;font-weight:600;text-decoration:none;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;word-break:break-all;">${escapeHtml(CARD_KEY_USAGE_URL)}</a>
         </div>
         ${
           payload.deliveryNote
@@ -323,10 +340,13 @@ export function buildOrderEmailContent(payload: OrderEmailPayload): RenderedOrde
       ${keysHtml}
 
       <div style="margin-top:24px;padding-top:18px;border-top:1px solid #F0F0F2;text-align:center;">
-        <a href="${escapeHtml(siteBase)}" style="display:inline-block;padding:10px 22px;background:#0071E3;color:#FFFFFF;text-decoration:none;border-radius:999px;font-size:13.5px;font-weight:500;">
+        <a href="${escapeHtml(siteBase)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:10px 22px;background:#0071E3;color:#FFFFFF;text-decoration:none;border-radius:999px;font-size:13.5px;font-weight:500;">
           前往官网自助查单提取
         </a>
-        <p style="margin:12px 0 0;font-size:12px;color:#86868B;line-height:1.6;">
+        <p style="margin:10px 0 0;font-size:12.5px;color:#6E6E73;line-height:1.6;">
+          官网地址：<a href="${escapeHtml(siteBase)}" target="_blank" rel="noopener noreferrer" style="color:#0071E3;text-decoration:none;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">${escapeHtml(siteBase)}</a>
+        </p>
+        <p style="margin:8px 0 0;font-size:12px;color:#86868B;line-height:1.6;">
           随时可在「查单提取」输入 <strong>订单号</strong> 或 <strong>本接收邮箱</strong> + 下单设置的提取密码再次查看与导出。<br/>
           请妥善保管卡密信息，勿向他人泄露。本邮件由系统自动发送，请勿直接回复。
         </p>
@@ -472,7 +492,7 @@ async function loadOrderPayloadForEmail(
     createdAt: new Date(row.created_at).toISOString(),
     deliveredKeys,
     eventType,
-    siteUrl: env.CLIENT_ORIGIN,
+    siteUrl: resolveEmailSiteUrl(),
   };
 }
 
@@ -840,8 +860,9 @@ export async function sendAdminTestEmail(input: {
 
   const to = input.recipientEmail.trim().toLowerCase();
   const nowStr = formatDateTimeCn(new Date().toISOString());
+  const siteBase = resolveEmailSiteUrl();
   const subject = '[淘淘快递员] SMTP 发信配置测试邮件';
-  const text = `您好，这是一封来自 淘淘快递员 自动发卡中心的 SMTP 连通性测试邮件。\n发送时间：${nowStr}\n如果收到此邮件，说明买家支付成功后将自动收到完整订单与卡密凭证邮件。`;
+  const text = `您好，这是一封来自 淘淘快递员 自动发卡中心的 SMTP 连通性测试邮件。\n官网地址：${siteBase}\n发送时间：${nowStr}\n如果收到此邮件，说明买家支付成功后将自动收到完整订单与卡密凭证邮件。`;
   const html = `
     <div style="font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC',sans-serif;max-width:520px;margin:0 auto;padding:24px;background:#FFFFFF;border:1px solid #E5E5EA;border-radius:16px;color:#1D1D1F;">
       <div style="font-size:12px;color:#0071E3;font-weight:600;letter-spacing:0.06em;">淘淘快递员 · SMTP TEST</div>
@@ -849,6 +870,9 @@ export async function sendAdminTestEmail(input: {
       <p style="margin:0 0 12px;font-size:14px;line-height:1.65;color:#424245;">
         这是一封来自后台管理系统的测试邮件。收到本邮件说明发信服务已就绪，后续买家完成支付宝付款后将自动把订单详情与卡密凭证发送至其下单填写的接收与核对邮箱。
       </p>
+      <div style="font-size:12.5px;color:#6E6E73;margin-bottom:6px;">
+        官网地址：<a href="${escapeHtml(siteBase)}" target="_blank" rel="noopener noreferrer" style="color:#0071E3;text-decoration:none;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">${escapeHtml(siteBase)}</a>
+      </div>
       <div style="font-size:12px;color:#86868B;">发送时间：${escapeHtml(nowStr)}</div>
     </div>`;
 

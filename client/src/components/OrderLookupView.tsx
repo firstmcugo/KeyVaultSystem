@@ -8,6 +8,11 @@ import {
   formatYuan,
   orderStatusLabel,
 } from '../utils/format';
+import {
+  CARD_KEY_USAGE_URL,
+  CardKeyUsageBox,
+  isOrderPurchaseCompleted,
+} from './CardKeyUsageBox';
 
 interface OrderLookupViewProps {
   user: AuthUser | null;
@@ -93,18 +98,11 @@ export function OrderLookupView({ user }: OrderLookupViewProps) {
   return (
     <div className="kv-page-flex">
       <section
-        className={`kv-panel ${showMyOrdersSection ? '' : 'kv-scroll-panel'}`}
-        style={
+        className={`kv-panel ${
           showMyOrdersSection
-            ? {
-                display: 'flex',
-                flexDirection: 'column',
-                flexShrink: 0,
-                maxHeight: foundOrders.length > 0 ? '48%' : undefined,
-                overflow: 'hidden',
-              }
-            : undefined
-        }
+            ? `kv-lookup-top-panel ${foundOrders.length > 0 ? 'has-results' : ''}`
+            : 'kv-scroll-panel'
+        }`}
       >
         <div className="kv-panel-head">
           <span className="kv-panel-title">自助查单与卡密提取（支持订单号或接收邮箱 + 提取密码）</span>
@@ -112,19 +110,11 @@ export function OrderLookupView({ user }: OrderLookupViewProps) {
         <div
           className="kv-pin"
           style={{
-            padding: '16px 22px',
+            padding: '14px 16px',
             borderBottom: foundOrders.length > 0 ? '1px solid var(--kv-border-subtle)' : 'none',
           }}
         >
-          <form
-            onSubmit={handleLookup}
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'minmax(0, 1.25fr) minmax(0, 1fr) auto',
-              gap: 12,
-              alignItems: 'end',
-            }}
-          >
+          <form onSubmit={handleLookup} className="kv-lookup-form">
             <div className="kv-field">
               <label className="kv-label" htmlFor="lookup-identifier">
                 订单号或接收邮箱
@@ -198,20 +188,24 @@ export function OrderLookupView({ user }: OrderLookupViewProps) {
                       background: 'var(--kv-surface-hover)',
                     }}
                   >
-                    <div
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-                        gap: 12,
-                        marginBottom: 14,
-                      }}
-                    >
+                    <div className="kv-order-meta-grid is-flat">
                       <div>
                         <div className="kv-label">订单编号</div>
-                        <div className="mono" style={{ fontSize: 14.5, fontWeight: 500, marginTop: 4 }}>
+                        <div
+                          className="mono"
+                          style={{ fontSize: 14.5, fontWeight: 500, marginTop: 4, overflowWrap: 'anywhere' }}
+                        >
                           {foundOrder.orderNo}
                         </div>
-                        <div className="mono" style={{ fontSize: 11.5, color: 'var(--kv-ink-muted)', marginTop: 2 }}>
+                        <div
+                          className="mono"
+                          style={{
+                            fontSize: 11.5,
+                            color: 'var(--kv-ink-muted)',
+                            marginTop: 2,
+                            overflowWrap: 'anywhere',
+                          }}
+                        >
                           邮箱：{foundOrder.contactEmail}
                         </div>
                       </div>
@@ -261,16 +255,15 @@ export function OrderLookupView({ user }: OrderLookupViewProps) {
                       </div>
                     </div>
 
+                    {isOrderPurchaseCompleted(foundOrder) && (
+                      <div style={{ marginBottom: 12 }}>
+                        <CardKeyUsageBox />
+                      </div>
+                    )}
+
                     {foundOrder.deliveredKeys && foundOrder.deliveredKeys.length > 0 ? (
                       <div>
-                        <div
-                          style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            marginBottom: 8,
-                          }}
-                        >
+                        <div className="kv-key-header">
                           <span className="kv-label">
                             已发放卡密明细（共 {foundOrder.deliveredKeys.length} 张）
                           </span>
@@ -290,12 +283,20 @@ export function OrderLookupView({ user }: OrderLookupViewProps) {
                             <button
                               type="button"
                               className="kv-btn kv-btn-subtle kv-btn-sm"
-                              onClick={() =>
-                                downloadTextFile(
-                                  `${foundOrder.orderNo}.txt`,
-                                  foundOrder.deliveredKeys!.map((k) => k.keyCode).join('\n')
-                                )
-                              }
+                              onClick={() => {
+                                const lines = [
+                                  `淘淘快递员 自动发卡凭证`,
+                                  `订单号: ${foundOrder.orderNo}`,
+                                  `支付宝交易号: ${foundOrder.paymentTradeNo ?? ''}`,
+                                  `商品: ${foundOrder.productName} (${foundOrder.skuCode})`,
+                                  `数量: ${foundOrder.quantity} 张 | 实付: ${formatYuan(foundOrder.totalAmountCents)}`,
+                                  `发货时间: ${formatTime(foundOrder.deliveredAt)}`,
+                                  `卡密使用地址: ${CARD_KEY_USAGE_URL}`,
+                                  `----------------------------------------`,
+                                  ...foundOrder.deliveredKeys!.map((k, i) => `${i + 1}. ${k.keyCode}`),
+                                ];
+                                downloadTextFile(`${foundOrder.orderNo}-keys.txt`, lines.join('\n'));
+                              }}
                             >
                               导出 TXT
                             </button>
@@ -415,6 +416,29 @@ export function OrderLookupView({ user }: OrderLookupViewProps) {
                                   </button>
                                 </div>
                               ))}
+                              <div className="kv-usage-inline">
+                                <span>使用地址：</span>
+                                <a
+                                  href={CARD_KEY_USAGE_URL}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="mono kv-usage-link"
+                                >
+                                  {CARD_KEY_USAGE_URL}
+                                </a>
+                              </div>
+                            </div>
+                          ) : isOrderPurchaseCompleted(ord) ? (
+                            <div className="kv-usage-inline" style={{ marginTop: 0, paddingTop: 0, borderTop: 'none' }}>
+                              <span>使用地址：</span>
+                              <a
+                                href={CARD_KEY_USAGE_URL}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="mono kv-usage-link"
+                              >
+                                {CARD_KEY_USAGE_URL}
+                              </a>
                             </div>
                           ) : (
                             <span style={{ color: 'var(--kv-ink-muted)' }}>—</span>

@@ -25,7 +25,9 @@ import {
   buildOrderEmailContent,
   escapeHtml,
   getEmailRuntimeStatus,
+  resolveEmailSiteUrl,
 } from '../src/services/emailService.js';
+import { isAllowedCorsOrigin } from '../src/app.js';
 
 test('BloomFilter guarantees zero false negatives and rejects unknown penetration probes', () => {
   const bf = new BloomFilter(2000, 0.005);
@@ -203,6 +205,8 @@ test('Alipay fixed-decimal money, timestamp format, trade status mapping, and no
 
 test('Order email renderer formats delivered keys, escapes HTML safely, and serializes via nodemailer', async () => {
   assert.equal(escapeHtml('<script>"a"&\'b\'</script>'), '&lt;script&gt;&quot;a&quot;&amp;&#39;b&#39;&lt;/script&gt;');
+  assert.equal(resolveEmailSiteUrl(), 'http://taotaoky.duckdns.org');
+  assert.equal(resolveEmailSiteUrl('http://taotaoky.duckdns.org/'), 'http://taotaoky.duckdns.org');
 
   const rendered = buildOrderEmailContent({
     orderNo: 'KV20261230-AABBCCDD',
@@ -234,7 +238,6 @@ test('Order email renderer formats delivered keys, escapes HTML safely, and seri
       },
     ],
     eventType: 'order_delivered',
-    siteUrl: 'http://127.0.0.1:3000',
   });
 
   assert.match(rendered.subject, /KV20261230-AABBCCDD/);
@@ -242,9 +245,13 @@ test('Order email renderer formats delivered keys, escapes HTML safely, and seri
   assert.match(rendered.text, /CC30-CCCC-DDDD-2222/);
   assert.match(rendered.text, /¥98\.00/);
   assert.match(rendered.text, /buyer@example\.com/);
+  assert.match(rendered.text, /卡密使用地址：https:\/\/www\.geminipass\.si/);
+  assert.match(rendered.text, /官网地址：http:\/\/taotaoky\.duckdns\.org/);
   assert.match(rendered.html, /CC30-AAAA-BBBB-1111/);
   assert.match(rendered.html, /算力节点 &lt;30天&gt; 专业版/);
   assert.match(rendered.html, /备注：请保密使用，切勿传播/);
+  assert.match(rendered.html, /href="https:\/\/www\.geminipass\.si"/);
+  assert.match(rendered.html, /href="http:\/\/taotaoky\.duckdns\.org"/);
   assert.match(rendered.text, /请保密使用，切勿传播/);
   assert.equal(rendered.html.includes('<VIP>'), false);
 
@@ -263,10 +270,11 @@ test('Order email renderer formats delivered keys, escapes HTML safely, and seri
     createdAt: '2026-12-30T11:00:00.000Z',
     deliveredKeys: [],
     eventType: 'order_paid_pending_fulfillment',
-    siteUrl: 'http://127.0.0.1:3000',
   });
   assert.match(latePaid.subject, /确认通知/);
   assert.match(latePaid.html, /等待人工补发或全额退款/);
+  assert.match(latePaid.html, /href="http:\/\/taotaoky\.duckdns\.org"/);
+  assert.match(latePaid.text, /官网地址：http:\/\/taotaoky\.duckdns\.org/);
 
   // Verify nodemailer jsonTransport serialization end-to-end
   const transport = nodemailer.createTransport({ jsonTransport: true });
@@ -290,4 +298,64 @@ test('Order email renderer formats delivered keys, escapes HTML safely, and seri
   const status = getEmailRuntimeStatus();
   assert.equal(typeof status.configured, 'boolean');
   assert.equal(typeof status.port, 'number');
+});
+
+test('CORS origin validation allows configured origins, trailing-slash normalization, and proxied same-origin requests while blocking untrusted cross-origins', () => {
+  // Exact & normalized configured origin (with trailing slash and comma-separated list)
+  assert.equal(
+    isAllowedCorsOrigin({
+      origin: 'https://taotaoky.duckdns.org',
+      configuredOrigins: 'https://taotaoky.duckdns.org/, http://taotaoky.duckdns.org',
+      nodeEnv: 'production',
+      requestProtocol: 'https',
+      requestHost: 'taotaoky.duckdns.org',
+    }),
+    true
+  );
+
+  // Same-origin POST behind Nginx even if CLIENT_ORIGIN was left as localhost
+  assert.equal(
+    isAllowedCorsOrigin({
+      origin: 'https://taotaoky.duckdns.org',
+      configuredOrigins: 'http://127.0.0.1:3000',
+      nodeEnv: 'production',
+      requestProtocol: 'https',
+      requestHost: 'taotaoky.duckdns.org',
+    }),
+    true
+  );
+
+  // TLS-terminating proxy without X-Forwarded-Proto
+  assert.equal(
+    isAllowedCorsOrigin({
+      origin: 'https://taotaoky.duckdns.org',
+      configuredOrigins: 'http://127.0.0.1:3000',
+      nodeEnv: 'production',
+      requestProtocol: 'http',
+      requestHost: 'taotaoky.duckdns.org',
+    }),
+    true
+  );
+
+  // Untrusted third-party and lookalike origins remain strictly blocked
+  assert.equal(
+    isAllowedCorsOrigin({
+      origin: 'https://evil.com',
+      configuredOrigins: 'https://taotaoky.duckdns.org',
+      nodeEnv: 'production',
+      requestProtocol: 'https',
+      requestHost: 'taotaoky.duckdns.org',
+    }),
+    false
+  );
+  assert.equal(
+    isAllowedCorsOrigin({
+      origin: 'https://taotaoky.duckdns.org.evil.com',
+      configuredOrigins: 'https://taotaoky.duckdns.org',
+      nodeEnv: 'production',
+      requestProtocol: 'https',
+      requestHost: 'taotaoky.duckdns.org',
+    }),
+    false
+  );
 });

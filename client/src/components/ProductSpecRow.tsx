@@ -28,7 +28,7 @@ export function ProductSpecRow({
       onClick={() => onSelect(product)}
       aria-pressed={selected}
     >
-      <div>
+      <div className="kv-spec-info">
         <div className="kv-spec-sku">
           <span>{product.skuCode}</span>
           <span>/</span>

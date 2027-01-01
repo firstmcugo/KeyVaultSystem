@@ -67,7 +67,7 @@ export function PaginationBar({
       <div className="kv-pagination-controls">
         <button
           type="button"
-          className="kv-page-btn"
+          className="kv-page-btn kv-page-edge"
           disabled={safePage <= 1}
           onClick={() => onPageChange(1)}
         >
@@ -110,7 +110,7 @@ export function PaginationBar({
         </button>
         <button
           type="button"
-          className="kv-page-btn"
+          className="kv-page-btn kv-page-edge"
           disabled={safePage >= safeTotalPages}
           onClick={() => onPageChange(safeTotalPages)}
         >
