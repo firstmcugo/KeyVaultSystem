@@ -7,6 +7,7 @@ import {
   formatTime,
   formatYuan,
   orderStatusLabel,
+  productTypeUnit,
 } from '../utils/format';
 import {
   CARD_KEY_USAGE_URL,
@@ -255,7 +256,7 @@ export function OrderLookupView({ user }: OrderLookupViewProps) {
                       </div>
                     </div>
 
-                    {isOrderPurchaseCompleted(foundOrder) && (
+                    {foundOrder.productType === 'card_key' && isOrderPurchaseCompleted(foundOrder) && (
                       <div style={{ marginBottom: 12 }}>
                         <CardKeyUsageBox />
                       </div>
@@ -265,7 +266,9 @@ export function OrderLookupView({ user }: OrderLookupViewProps) {
                       <div>
                         <div className="kv-key-header">
                           <span className="kv-label">
-                            已发放卡密明细（共 {foundOrder.deliveredKeys.length} 张）
+                            {foundOrder.productType === 'account'
+                              ? `已发放成品号账号密码（共 ${foundOrder.deliveredKeys.length} 个）`
+                              : `已发放卡密明细（共 ${foundOrder.deliveredKeys.length} 张）`}
                           </span>
                           <div style={{ display: 'flex', gap: 6 }}>
                             <button
@@ -284,18 +287,22 @@ export function OrderLookupView({ user }: OrderLookupViewProps) {
                               type="button"
                               className="kv-btn kv-btn-subtle kv-btn-sm"
                               onClick={() => {
+                                const isAcc = foundOrder.productType === 'account';
                                 const lines = [
-                                  `淘淘快递员 自动发卡凭证`,
+                                  `淘淘快递员 ${isAcc ? '成品号自动发货凭证' : '自动发卡凭证'}`,
                                   `订单号: ${foundOrder.orderNo}`,
                                   `支付宝交易号: ${foundOrder.paymentTradeNo ?? ''}`,
                                   `商品: ${foundOrder.productName} (${foundOrder.skuCode})`,
-                                  `数量: ${foundOrder.quantity} 张 | 实付: ${formatYuan(foundOrder.totalAmountCents)}`,
+                                  `数量: ${foundOrder.quantity} ${productTypeUnit(foundOrder.productType)} | 实付: ${formatYuan(foundOrder.totalAmountCents)}`,
                                   `发货时间: ${formatTime(foundOrder.deliveredAt)}`,
-                                  `卡密使用地址: ${CARD_KEY_USAGE_URL}`,
+                                  ...(!isAcc ? [`卡密使用地址: ${CARD_KEY_USAGE_URL}`] : []),
                                   `----------------------------------------`,
                                   ...foundOrder.deliveredKeys!.map((k, i) => `${i + 1}. ${k.keyCode}`),
                                 ];
-                                downloadTextFile(`${foundOrder.orderNo}-keys.txt`, lines.join('\n'));
+                                downloadTextFile(
+                                  `${foundOrder.orderNo}-${isAcc ? 'accounts' : 'keys'}.txt`,
+                                  lines.join('\n')
+                                );
                               }}
                             >
                               导出 TXT
@@ -416,19 +423,21 @@ export function OrderLookupView({ user }: OrderLookupViewProps) {
                                   </button>
                                 </div>
                               ))}
-                              <div className="kv-usage-inline">
-                                <span>使用地址：</span>
-                                <a
-                                  href={CARD_KEY_USAGE_URL}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="mono kv-usage-link"
-                                >
-                                  {CARD_KEY_USAGE_URL}
-                                </a>
-                              </div>
+                              {ord.productType === 'card_key' && (
+                                <div className="kv-usage-inline">
+                                  <span>使用地址：</span>
+                                  <a
+                                    href={CARD_KEY_USAGE_URL}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="mono kv-usage-link"
+                                  >
+                                    {CARD_KEY_USAGE_URL}
+                                  </a>
+                                </div>
+                              )}
                             </div>
-                          ) : isOrderPurchaseCompleted(ord) ? (
+                          ) : ord.productType === 'card_key' && isOrderPurchaseCompleted(ord) ? (
                             <div className="kv-usage-inline" style={{ marginTop: 0, paddingTop: 0, borderTop: 'none' }}>
                               <span>使用地址：</span>
                               <a

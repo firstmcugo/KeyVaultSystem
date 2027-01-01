@@ -4,8 +4,13 @@ import { createCacheProvider } from './cache/cacheProvider.js';
 import { cacheGuard } from './cache/cacheGuard.js';
 import { sseHub } from './realtime/sseHub.js';
 import { checkDbHealth, pool } from './db/pool.js';
-import { warmUpBloomFilter } from './services/catalogService.js';
-import { ensureEmailNotificationsTable, getEmailRuntimeStatus } from './services/emailService.js';
+import { ensureProductTypeSchema, warmUpBloomFilter } from './services/catalogService.js';
+import {
+  ensureAdminOrderNotificationsTable,
+  ensureEmailNotificationsTable,
+  ensureStockoutAlertTables,
+  getEmailRuntimeStatus,
+} from './services/emailService.js';
 import { startOrderExpiryWorker, stopOrderExpiryWorker } from './workers/orderExpiryWorker.js';
 
 async function bootstrap() {
@@ -19,6 +24,9 @@ async function bootstrap() {
   if (dbHealth.ok) {
     try {
       await ensureEmailNotificationsTable();
+      await ensureStockoutAlertTables();
+      await ensureAdminOrderNotificationsTable();
+      await ensureProductTypeSchema();
       const warmed = await warmUpBloomFilter();
       console.log(
         `[Boot] MySQL connected (${dbHealth.latencyMs}ms). Bloom Filter warmed: ${warmed.products} products, ${warmed.orders} orders.`

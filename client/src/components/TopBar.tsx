@@ -19,6 +19,7 @@ export function TopBar({
   onLogout,
 }: TopBarProps) {
   const isAdmin = user?.role === 'admin';
+  const isAdminConsole = activeRoute === 'admin';
   // Never expose literal "admin" in the top-bar account display box
   const displayAccountLabel = user
     ? isAdmin || user.username.toLowerCase() === 'admin'
@@ -39,32 +40,36 @@ export function TopBar({
           <span className="kv-brand-name">
             <span className="kv-brand-tb">淘淘</span>快递员
           </span>
-          <span className="kv-brand-sub">数字卡密自动发卡商店</span>
+          <span className="kv-brand-sub">
+            {isAdminConsole ? '后台运营控制台' : '数字卡密自动发卡商店'}
+          </span>
         </button>
 
-        <nav className="kv-nav" aria-label="主导航">
-          <button
-            type="button"
-            className={`kv-nav-btn ${activeRoute === 'store' ? 'is-active' : ''}`}
-            onClick={() => onNavigate('store')}
-          >
-            发卡柜台
-          </button>
-          <button
-            type="button"
-            className={`kv-nav-btn ${activeRoute === 'orders' ? 'is-active' : ''}`}
-            onClick={() => onNavigate('orders')}
-          >
-            查单提取
-          </button>
-          <button
-            type="button"
-            className={`kv-nav-btn ${activeRoute === 'manage' ? 'is-active' : ''}`}
-            onClick={() => onNavigate('manage')}
-          >
-            订单管理
-          </button>
-        </nav>
+        {!isAdminConsole && (
+          <nav className="kv-nav" aria-label="主导航">
+            <button
+              type="button"
+              className={`kv-nav-btn ${activeRoute === 'store' ? 'is-active' : ''}`}
+              onClick={() => onNavigate('store')}
+            >
+              发卡柜台
+            </button>
+            <button
+              type="button"
+              className={`kv-nav-btn ${activeRoute === 'orders' ? 'is-active' : ''}`}
+              onClick={() => onNavigate('orders')}
+            >
+              查单提取
+            </button>
+            <button
+              type="button"
+              className={`kv-nav-btn ${activeRoute === 'manage' ? 'is-active' : ''}`}
+              onClick={() => onNavigate('manage')}
+            >
+              订单管理
+            </button>
+          </nav>
+        )}
 
         <div className="kv-topbar-right">
           {user ? (

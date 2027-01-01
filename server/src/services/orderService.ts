@@ -12,12 +12,19 @@ import { pool, withTransaction } from '../db/pool.js';
 import { cacheGuard } from '../cache/cacheGuard.js';
 import { decryptCardKey, generateOrderNo } from '../security/crypto.js';
 import { hashPassword, verifyPassword } from '../security/auth.js';
-import { BLOOM_ORDER_EMAIL, BLOOM_ORDER_NO, refreshStockAndBroadcast } from './catalogService.js';
+import {
+  BLOOM_ORDER_EMAIL,
+  BLOOM_ORDER_NO,
+  ensureProductTypeSchema,
+  refreshStockAndBroadcast,
+} from './catalogService.js';
 import { recordAuditLog } from './authService.js';
 import {
   fetchOrderEmailNotification,
   fetchOrderEmailNotificationMap,
+  scheduleAdminOrderPaidEmail,
   scheduleOrderPaymentEmail,
+  scheduleProductStockoutEmailIfSoldOut,
 } from './emailService.js';
 
 export class OrderError extends Error {
@@ -46,6 +53,7 @@ export function mapOrderRow(
     productId: Number(row.product_id),
     skuCode: String(row.sku_code_snapshot),
     productName: String(row.product_name_snapshot),
+    productType: row.product_type === 'account' ? 'account' : 'card_key',
     unitPriceCents: Number(row.unit_price_cents),
     quantity: Number(row.quantity),
     totalAmountCents: Number(row.total_amount_cents),
@@ -141,6 +149,7 @@ export async function createOrder(input: {
   user?: AuthUser;
   clientIp: string;
 }): Promise<{ order: OrderDTO; idempotentReplay: boolean }> {
+  await ensureProductTypeSchema();
   const [existingIdem] = await pool.query<RowDataPacket[]>(
     'SELECT * FROM orders WHERE idempotency_key = ? LIMIT 1',
     [input.idempotencyKey]
@@ -161,7 +170,7 @@ export async function createOrder(input: {
 
   const txResult = await withTransaction(async (conn) => {
     const [prodRows] = await conn.query<RowDataPacket[]>(
-      `SELECT id, sku_code, name, price_cents, stock_count, max_per_order, status
+      `SELECT id, sku_code, name, price_cents, stock_count, max_per_order, status, product_type
        FROM products
        WHERE id = ?
        LIMIT 1
@@ -174,14 +183,21 @@ export async function createOrder(input: {
       throw new OrderError(404, 'PRODUCT_UNAVAILABLE', '所选商品不存在或已下架');
     }
 
+    const productType = product.product_type === 'account' ? 'account' : 'card_key';
+    const unitLabel = productType === 'account' ? '个' : '张';
+
     const maxPerOrder = Number(product.max_per_order);
     if (input.quantity > maxPerOrder) {
-      throw new OrderError(400, 'EXCEEDS_MAX_PER_ORDER', `该商品单笔最多购买 ${maxPerOrder} 张`);
+      throw new OrderError(
+        400,
+        'EXCEEDS_MAX_PER_ORDER',
+        `该商品单笔最多购买 ${maxPerOrder} ${unitLabel}`
+      );
     }
 
     const currentStock = Number(product.stock_count);
     if (currentStock <= 0) {
-      throw new OrderError(409, 'OUT_OF_STOCK', '当前卡密库存已售罄，无法下单', {
+      throw new OrderError(409, 'OUT_OF_STOCK', '当前商品库存已售罄，无法下单', {
         availableStock: 0,
       });
     }
@@ -189,7 +205,7 @@ export async function createOrder(input: {
       throw new OrderError(
         409,
         'INSUFFICIENT_STOCK',
-        `当前可用库存仅剩 ${currentStock} 张，不足以下单 ${input.quantity} 张`,
+        `当前可用库存仅剩 ${currentStock} ${unitLabel}，不足以下单 ${input.quantity} ${unitLabel}`,
         { availableStock: currentStock }
       );
     }
@@ -218,8 +234,8 @@ export async function createOrder(input: {
         409,
         'INSUFFICIENT_STOCK',
         actualAvailable === 0
-          ? '卡密刚刚已被抢空，请刷新后重试'
-          : `并发抢购后可用库存仅剩 ${actualAvailable} 张，请调整数量`,
+          ? '库存刚刚已被抢空，请刷新后重试'
+          : `并发抢购后可用库存仅剩 ${actualAvailable} ${unitLabel}，请调整数量`,
         { availableStock: actualAvailable }
       );
     }
@@ -233,9 +249,9 @@ export async function createOrder(input: {
       `INSERT INTO orders
         (order_no, idempotency_key, user_id, buyer_username_snapshot, contact_email,
          query_secret_hash, product_id, sku_code_snapshot, product_name_snapshot,
-         unit_price_cents, quantity, total_amount_cents, status, payment_channel,
+         product_type, unit_price_cents, quantity, total_amount_cents, status, payment_channel,
          client_ip, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_payment', 'alipay', ?,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_payment', 'alipay', ?,
                DATE_ADD(NOW(), INTERVAL ? MINUTE))`,
       [
         orderNo,
@@ -247,6 +263,7 @@ export async function createOrder(input: {
         input.productId,
         String(product.sku_code),
         String(product.name),
+        productType,
         unitPriceCents,
         input.quantity,
         totalAmountCents,
@@ -343,7 +360,7 @@ export async function markOrderPaidAndDeliverByAlipay(input: {
 
     const requiredQty = Number(orderRow.quantity);
 
-    // Primary path: consume keys already locked for this order
+    // Primary path: consume keys/accounts already locked for this order
     let [allocatedKeys] = await conn.query<RowDataPacket[]>(
       `SELECT id
        FROM card_keys
@@ -473,6 +490,16 @@ export async function markOrderPaidAndDeliverByAlipay(input: {
       ? 'order_paid_pending_fulfillment'
       : 'order_delivered';
     txResult.order.emailNotification = await scheduleOrderPaymentEmail(txResult.order, emailEvent);
+
+    void scheduleAdminOrderPaidEmail(txResult.order, emailEvent);
+
+    void scheduleProductStockoutEmailIfSoldOut({
+      productId: txResult.productId,
+      triggerReason: txResult.stockShortageOnLatePay
+        ? 'late_pay_stock_shortage'
+        : 'order_delivered',
+      triggerOrderNo: txResult.order.orderNo,
+    });
   } else {
     txResult.order.emailNotification = await fetchOrderEmailNotification(txResult.order.id);
   }
@@ -699,6 +726,7 @@ export async function lookupOrder(input: {
  * List orders belonging to an authenticated buyer, including decrypted delivered keys.
  */
 export async function listMyOrders(userId: number): Promise<OrderDTO[]> {
+  await ensureProductTypeSchema();
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 50`,
     [userId]

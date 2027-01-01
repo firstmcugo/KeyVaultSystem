@@ -22,9 +22,13 @@ import {
 } from '../src/services/alipayService.js';
 import nodemailer from 'nodemailer';
 import {
+  buildAdminOrderPaidEmailContent,
   buildOrderEmailContent,
+  buildProductStockoutEmailContent,
+  EmailServiceError,
   escapeHtml,
   getEmailRuntimeStatus,
+  parseAdminEmailList,
   resolveEmailSiteUrl,
 } from '../src/services/emailService.js';
 import { isAllowedCorsOrigin } from '../src/app.js';
@@ -358,4 +362,143 @@ test('CORS origin validation allows configured origins, trailing-slash normaliza
     }),
     false
   );
+});
+
+test('Admin restock email list parser validates, deduplicates, clears, and rejects malformed inputs', () => {
+  assert.deepEqual(parseAdminEmailList('   '), { emails: [], normalized: '' });
+  assert.deepEqual(parseAdminEmailList('Admin@Example.com'), {
+    emails: ['admin@example.com'],
+    normalized: 'admin@example.com',
+  });
+  assert.deepEqual(
+    parseAdminEmailList('Ops@Test.com， ops@test.com; boss@test.org'),
+    {
+      emails: ['ops@test.com', 'boss@test.org'],
+      normalized: 'ops@test.com, boss@test.org',
+    }
+  );
+  assert.throws(() => parseAdminEmailList('not-an-email'), EmailServiceError);
+  assert.throws(
+    () =>
+      parseAdminEmailList(
+        'a@x.com,b@x.com,c@x.com,d@x.com,e@x.com,f@x.com'
+      ),
+    EmailServiceError
+  );
+});
+
+test('Product stockout restock email renderer formats SKU details, escapes HTML, and links to /admin', () => {
+  const rendered = buildProductStockoutEmailContent({
+    skuCode: 'GEMINI-PRO-30D',
+    productName: 'Gemini <Pro> 会员月卡',
+    category: 'AI 会员',
+    priceCents: 2990,
+    stockCount: 0,
+    lockedCount: 0,
+    soldCount: 42,
+    triggerReason: 'order_delivered',
+    triggerOrderNo: 'KV20270101-12345678',
+    soldOutAt: '2027-01-01T06:30:00.000Z',
+  });
+
+  assert.match(rendered.subject, /商品售罄补货提醒/);
+  assert.match(rendered.subject, /GEMINI-PRO-30D/);
+  assert.match(rendered.text, /当前可售余额：0 张/);
+  assert.match(rendered.text, /关联订单号：KV20270101-12345678/);
+  assert.match(rendered.text, /http:\/\/taotaoky\.duckdns\.org\/admin/);
+  assert.match(rendered.html, /Gemini &lt;Pro&gt; 会员月卡/);
+  assert.equal(rendered.html.includes('<Pro>'), false);
+  assert.match(rendered.html, /href="http:\/\/taotaoky\.duckdns\.org\/admin"/);
+  assert.match(rendered.html, /KV20270101-12345678/);
+});
+
+test('Finished account (成品号) order email formats account-password credentials without card-key URL', () => {
+  const accountEmail = buildOrderEmailContent({
+    orderNo: 'KV20270101-ACC00001',
+    alipayTradeNo: '2027010122001455320500222222',
+    contactEmail: 'buyer_acc@example.com',
+    productName: 'Gemini Pro 成品号',
+    skuCode: 'GEMINI-ACC-PRO',
+    deliveryNote: '请登录后及时修改密码',
+    unitPriceCents: 5900,
+    quantity: 1,
+    productType: 'account',
+    totalAmountCents: 5900,
+    paidAt: '2027-01-01T08:30:00.000Z',
+    deliveredAt: '2027-01-01T08:30:02.000Z',
+    createdAt: '2027-01-01T08:29:00.000Z',
+    deliveredKeys: [
+      {
+        cardKeyId: 201,
+        keyCode: 'account01@example.com----Pass123456',
+        keyMask: 'acco-****-3456',
+        remark: '新建成品号 SKU 手动录入账号密码',
+        deliveredAt: '2027-01-01T08:30:02.000Z',
+      },
+    ],
+    eventType: 'order_delivered',
+  });
+
+  assert.match(accountEmail.subject, /成品号自动发货凭证/);
+  assert.match(accountEmail.text, /已发放成品号账号密码（共 1 个）/);
+  assert.match(accountEmail.text, /account01@example\.com----Pass123456/);
+  assert.match(accountEmail.html, /已发放成品号账号密码（共 1 个）/);
+  assert.equal(accountEmail.html.includes('geminipass.si'), false);
+});
+
+test('Admin order-paid email renderer formats delivered, account, and pending-fulfillment notifications safely', () => {
+  const delivered = buildAdminOrderPaidEmailContent({
+    orderNo: 'KV20270101-ADM00001',
+    alipayTradeNo: '2027010122001455320500333333',
+    buyerUsername: 'buyer<01>',
+    buyerEmail: 'buyer01@example.com',
+    productName: 'Gemini <Pro> 月卡',
+    skuCode: 'GEMINI-PRO-30D',
+    productType: 'card_key',
+    unitPriceCents: 2990,
+    quantity: 2,
+    totalAmountCents: 5980,
+    remainingStockCount: 3,
+    deliveredKeyMasks: ['GP30-****-1111', 'GP30-****-2222'],
+    paidAt: '2027-01-01T10:30:00.000Z',
+    deliveredAt: '2027-01-01T10:30:01.000Z',
+    createdAt: '2027-01-01T10:29:30.000Z',
+    eventType: 'order_delivered',
+  });
+
+  assert.match(delivered.subject, /新订单付款成功通知/);
+  assert.match(delivered.subject, /KV20270101-ADM00001/);
+  assert.match(delivered.subject, /¥59\.80/);
+  assert.match(delivered.text, /买家联系邮箱：buyer01@example\.com/);
+  assert.match(delivered.text, /当前剩余库存：3 张/);
+  assert.match(delivered.text, /GP30-\*\*\*\*-1111, GP30-\*\*\*\*-2222/);
+  assert.match(delivered.text, /http:\/\/taotaoky\.duckdns\.org\/admin/);
+  assert.match(delivered.html, /buyer&lt;01&gt;/);
+  assert.match(delivered.html, /Gemini &lt;Pro&gt; 月卡/);
+  assert.equal(delivered.html.includes('<Pro>'), false);
+  assert.match(delivered.html, /href="http:\/\/taotaoky\.duckdns\.org\/admin"/);
+
+  const pendingFulfillment = buildAdminOrderPaidEmailContent({
+    orderNo: 'KV20270101-ADM00002',
+    alipayTradeNo: '2027010122001455320500444444',
+    buyerUsername: null,
+    buyerEmail: 'guest@example.com',
+    productName: 'Gemini Pro 成品号',
+    skuCode: 'GEMINI-ACC-PRO',
+    productType: 'account',
+    unitPriceCents: 5900,
+    quantity: 1,
+    totalAmountCents: 5900,
+    remainingStockCount: 0,
+    deliveredKeyMasks: [],
+    paidAt: '2027-01-01T10:40:00.000Z',
+    deliveredAt: null,
+    createdAt: '2027-01-01T10:20:00.000Z',
+    eventType: 'order_paid_pending_fulfillment',
+  });
+
+  assert.match(pendingFulfillment.subject, /待人工补发\/退款/);
+  assert.match(pendingFulfillment.text, /下单买家：游客买家/);
+  assert.match(pendingFulfillment.text, /当前剩余库存：0 个（已售罄）/);
+  assert.match(pendingFulfillment.html, /请尽快登录后台人工补发或退款/);
 });

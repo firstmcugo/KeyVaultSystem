@@ -3,6 +3,40 @@ import type { ProductDTO, StockUpdateEvent } from '../../../shared/types.js';
 import { pool } from '../db/pool.js';
 import { cacheGuard } from '../cache/cacheGuard.js';
 import { sseHub } from '../realtime/sseHub.js';
+import { resolveStockoutAlertsForProducts } from './emailService.js';
+
+let productTypeSchemaEnsured = false;
+
+/**
+ * Idempotent zero-downtime migration ensuring `product_type` ('card_key' | 'account')
+ * exists on both `products` and `orders` in existing MySQL databases.
+ */
+export async function ensureProductTypeSchema(): Promise<void> {
+  if (productTypeSchemaEnsured) return;
+  for (const tbl of ['products', 'orders']) {
+    const [colRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COLUMN_TYPE
+       FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'product_type'
+       LIMIT 1`,
+      [tbl]
+    );
+    if (colRows.length === 0) {
+      const afterCol = tbl === 'products' ? 'status' : 'product_name_snapshot';
+      await pool.query(
+        `ALTER TABLE \`${tbl}\` ADD COLUMN \`product_type\` ENUM('card_key', 'account') NOT NULL DEFAULT 'card_key' AFTER \`${afterCol}\``
+      );
+    } else {
+      const colType = String(colRows[0]?.COLUMN_TYPE ?? '');
+      if (!colType.includes("'account'")) {
+        await pool.query(
+          `ALTER TABLE \`${tbl}\` MODIFY COLUMN \`product_type\` ENUM('card_key', 'account') NOT NULL DEFAULT 'card_key'`
+        );
+      }
+    }
+  }
+  productTypeSchemaEnsured = true;
+}
 
 const CACHE_KEY_ACTIVE_CATALOG = 'catalog:active:v1';
 const CACHE_KEY_PRODUCT_ID = (id: number) => `product:id:${id}`;
@@ -27,6 +61,7 @@ function mapProductRow(row: RowDataPacket): ProductDTO {
     soldCount: Number(row.sold_count),
     maxPerOrder: Number(row.max_per_order),
     status: row.status === 'inactive' ? 'inactive' : 'active',
+    productType: row.product_type === 'account' ? 'account' : 'card_key',
     updatedAt: new Date(row.updated_at).toISOString(),
   };
 }
@@ -59,6 +94,7 @@ export async function warmUpBloomFilter(): Promise<{ products: number; orders: n
  * so sudden traffic spikes never trigger a Cache Breakdown on the storefront homepage.
  */
 export async function getActiveCatalog(): Promise<ProductDTO[]> {
+  await ensureProductTypeSchema();
   return cacheGuard.getWithLogicalExpire<ProductDTO[]>({
     cacheKey: CACHE_KEY_ACTIVE_CATALOG,
     logicalTtlSeconds: 20,
@@ -66,7 +102,8 @@ export async function getActiveCatalog(): Promise<ProductDTO[]> {
     loader: async () => {
       const [rows] = await pool.query<RowDataPacket[]>(
         `SELECT id, sku_code, name, category, description, delivery_note,
-                price_cents, currency, stock_count, sold_count, max_per_order, status, updated_at
+                price_cents, currency, stock_count, sold_count, max_per_order, status,
+                product_type, updated_at
          FROM products
          WHERE status = 'active'
          ORDER BY (stock_count > 0) DESC, id ASC`
@@ -80,6 +117,7 @@ export async function getActiveCatalog(): Promise<ProductDTO[]> {
  * Point lookup by numeric ID or SKU code protected by Bloom Filter + Null-Object Cache + SingleFlight Mutex.
  */
 export async function getProductByIdOrSku(idOrSku: string): Promise<ProductDTO | null> {
+  await ensureProductTypeSchema();
   const trimmed = idOrSku.trim();
   if (/^\d+$/.test(trimmed)) {
     const id = Number(trimmed);
@@ -90,7 +128,8 @@ export async function getProductByIdOrSku(idOrSku: string): Promise<ProductDTO |
       loader: async () => {
         const [rows] = await pool.query<RowDataPacket[]>(
           `SELECT id, sku_code, name, category, description, delivery_note,
-                  price_cents, currency, stock_count, sold_count, max_per_order, status, updated_at
+                  price_cents, currency, stock_count, sold_count, max_per_order, status,
+                  product_type, updated_at
            FROM products
            WHERE id = ? AND status = 'active'
            LIMIT 1`,
@@ -112,7 +151,8 @@ export async function getProductByIdOrSku(idOrSku: string): Promise<ProductDTO |
     loader: async () => {
       const [rows] = await pool.query<RowDataPacket[]>(
         `SELECT id, sku_code, name, category, description, delivery_note,
-                price_cents, currency, stock_count, sold_count, max_per_order, status, updated_at
+                price_cents, currency, stock_count, sold_count, max_per_order, status,
+                product_type, updated_at
          FROM products
          WHERE sku_code = ? AND status = 'active'
          LIMIT 1`,
@@ -162,6 +202,17 @@ export async function refreshStockAndBroadcast(
       status: r.status === 'inactive' ? 'inactive' : 'active',
     })),
   };
+
+  const affectedIdSet =
+    affectedProducts && affectedProducts.length > 0
+      ? new Set(affectedProducts.map((p) => p.id))
+      : null;
+  const restockedProductIds = event.products
+    .filter((p) => p.stockCount > 0 && (!affectedIdSet || affectedIdSet.has(p.id)))
+    .map((p) => p.id);
+  if (restockedProductIds.length > 0) {
+    await resolveStockoutAlertsForProducts(restockedProductIds);
+  }
 
   await sseHub.broadcastStockUpdate(event);
   return event;

@@ -80,3 +80,13 @@ export function emailNotificationStatusLabel(
       return { text: '未触发', tone: 'neutral' };
   }
 }
+
+export function productTypeUnit(productType?: string | null): string {
+  if (productType === 'account') return '个';
+  return '张';
+}
+
+export function productTypeLabel(productType?: string | null): string {
+  if (productType === 'account') return '成品号';
+  return '卡密';
+}

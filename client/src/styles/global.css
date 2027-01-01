@@ -1145,6 +1145,20 @@ a {
   font-weight: 500;
 }
 
+/* Product Type Pill Badge (e.g. 成品号) */
+.kv-account-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 980px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--kv-accent-subtle);
+  color: var(--kv-accent);
+  white-space: nowrap;
+}
+
 .kv-key-box {
   border: 1px solid var(--kv-border);
   border-radius: 14px;

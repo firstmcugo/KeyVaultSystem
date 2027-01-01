@@ -1,5 +1,6 @@
 export type UserRole = 'user' | 'admin';
 export type ProductStatus = 'active' | 'inactive';
+export type ProductType = 'card_key' | 'account';
 export type CardKeyStatus = 'available' | 'locked' | 'sold' | 'void';
 export type OrderStatus =
   | 'pending_payment'
@@ -30,6 +31,48 @@ export interface EmailRuntimeStatusDTO {
   missingMessage?: string;
 }
 
+export interface AdminRestockAlertSettingsDTO {
+  recipientEmail: string;
+  enabled: boolean;
+  updatedBy: string | null;
+  updatedAt: string | null;
+}
+
+export interface StockoutNotificationRecordDTO {
+  id: number;
+  productId: number;
+  skuCode: string;
+  productName: string;
+  triggerReason: string;
+  triggerOrderNo: string | null;
+  recipientEmail: string;
+  status: EmailNotificationStatus;
+  activeCycle: boolean;
+  attemptCount: number;
+  sentAt: string | null;
+  resolvedAt: string | null;
+  lastError: string | null;
+  createdAt: string;
+}
+
+export interface AdminOrderNotificationRecordDTO {
+  id: number;
+  orderId: number;
+  orderNo: string;
+  eventType: 'order_delivered' | 'order_paid_pending_fulfillment';
+  skuCode: string;
+  productName: string;
+  quantity: number;
+  totalAmountCents: number;
+  buyerEmail: string;
+  recipientEmail: string;
+  status: EmailNotificationStatus;
+  attemptCount: number;
+  sentAt: string | null;
+  lastError: string | null;
+  createdAt: string;
+}
+
 export interface AuthUser {
   id: number;
   username: string;
@@ -50,6 +93,7 @@ export interface ProductDTO {
   soldCount: number;
   maxPerOrder: number;
   status: ProductStatus;
+  productType: ProductType;
   updatedAt: string;
 }
 
@@ -85,6 +129,7 @@ export interface OrderDTO {
   productId: number;
   skuCode: string;
   productName: string;
+  productType: ProductType;
   unitPriceCents: number;
   quantity: number;
   totalAmountCents: number;

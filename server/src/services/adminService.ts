@@ -25,10 +25,18 @@ import {
 import {
   BLOOM_PRODUCT_ID,
   BLOOM_PRODUCT_SKU,
+  ensureProductTypeSchema,
   refreshStockAndBroadcast,
 } from './catalogService.js';
 import { recordAuditLog } from './authService.js';
-import { fetchOrderEmailNotificationMap } from './emailService.js';
+import {
+  fetchOrderEmailNotificationMap,
+  scheduleProductStockoutEmailIfSoldOut,
+} from './emailService.js';
+
+function normalizeProductType(raw: unknown): 'card_key' | 'account' {
+  return raw === 'account' ? 'account' : 'card_key';
+}
 
 const MAX_EXCEL_ROWS = 10_000;
 
@@ -291,6 +299,7 @@ export async function listAdminProducts(params?: {
       soldCount: Number(r.sold_count),
       maxPerOrder: Number(r.max_per_order),
       status: r.status === 'inactive' ? 'inactive' : 'active',
+      productType: normalizeProductType(r.product_type),
       updatedAt: new Date(r.updated_at).toISOString(),
       lockedCount: Number(r.locked_count),
       voidCount: Number(r.void_count),
@@ -314,45 +323,61 @@ export async function createProduct(
     priceCents: number;
     maxPerOrder: number;
     status: ProductStatus;
+    productType?: 'card_key' | 'account';
     initialStockCount?: number;
     initialKeys?: string[];
   },
   admin: AuthUser,
   ip: string
 ): Promise<ProductDTO & { generatedKeyCount: number; batchNo: string | null }> {
+  await ensureProductTypeSchema();
   const skuCode = input.skuCode.trim().toUpperCase();
+  const productType: 'card_key' | 'account' = input.productType === 'account' ? 'account' : 'card_key';
+  const itemLabel = productType === 'account' ? '成品号账号密码' : '初始卡密';
 
-  // Prepare initial card keys either from manual input or auto-generated according to initialStockCount
+  // Prepare initial credentials/keys either from manual input or (for card_key only) auto-generated
   const manualKeys = (input.initialKeys ?? []).map((k) => k.trim()).filter((k) => k.length > 0);
   const keysToInsert: Array<{ plain: string; hash: string }> = [];
   let keySource: 'manual' | 'auto' | 'none' = 'none';
 
   if (manualKeys.length > 0) {
     if (manualKeys.length > 5000) {
-      throw new AdminError(400, 'INITIAL_KEYS_LIMIT', '单次新建最多直接录入 5000 条初始卡密，更多请使用 Excel 批量上传');
+      throw new AdminError(
+        400,
+        'INITIAL_KEYS_LIMIT',
+        `单次新建最多直接录入 5000 条${itemLabel}，更多请使用 Excel 批量上传`
+      );
     }
     const seen = new Set<string>();
     for (let i = 0; i < manualKeys.length; i++) {
       const plain = manualKeys[i];
-      if (plain.length < 4 || plain.length > 128 || /[\r\n\t\x00-\x1f]/.test(plain)) {
+      if (plain.length < 4 || plain.length > 256 || /[\r\n\t\x00-\x1f]/.test(plain)) {
         throw new AdminError(
           400,
           'INVALID_INITIAL_KEY',
-          `第 ${i + 1} 条初始卡密格式非法（长度需为 4~128 位且不含控制字符）`
+          `第 ${i + 1} 条${itemLabel}格式非法（长度需为 4~256 位且不含控制字符）`
         );
       }
       const hash = hashCardKey(plain);
       if (seen.has(hash)) {
-        throw new AdminError(400, 'DUPLICATE_INITIAL_KEY', `第 ${i + 1} 条初始卡密存在重复，请去重后重试`);
+        throw new AdminError(
+          400,
+          'DUPLICATE_INITIAL_KEY',
+          `第 ${i + 1} 条${itemLabel}存在重复，请去重后重试`
+        );
       }
       seen.add(hash);
       keysToInsert.push({ plain, hash });
     }
     keySource = 'manual';
-  } else {
+  } else if (productType === 'card_key') {
     const requestedCount = Math.max(0, Math.floor(input.initialStockCount ?? 0));
     if (requestedCount > 5000) {
-      throw new AdminError(400, 'INITIAL_STOCK_LIMIT', '新建商品单次初始余额上限为 5000 张，更大批量请使用 Excel 上传');
+      throw new AdminError(
+        400,
+        'INITIAL_STOCK_LIMIT',
+        '新建商品单次初始余额上限为 5000 张，更大批量请使用 Excel 上传'
+      );
     }
     if (requestedCount > 0) {
       const seen = new Set<string>();
@@ -392,7 +417,7 @@ export async function createProduct(
           throw new AdminError(
             409,
             'CARD_KEY_ALREADY_EXISTS',
-            `初始卡密中存在库内已登记的重复卡密（${String(dupRows[0].key_mask)}）`
+            `录入的${itemLabel}中存在库内已登记的重复记录（${String(dupRows[0].key_mask)}）`
           );
         }
       }
@@ -400,8 +425,9 @@ export async function createProduct(
 
     const [res] = await conn.query<ResultSetHeader>(
       `INSERT INTO products
-        (sku_code, name, category, description, delivery_note, price_cents, stock_count, max_per_order, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (sku_code, name, category, description, delivery_note, price_cents, stock_count,
+         max_per_order, status, product_type)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         skuCode,
         input.name.trim(),
@@ -412,13 +438,18 @@ export async function createProduct(
         keysToInsert.length,
         input.maxPerOrder,
         input.status,
+        productType,
       ]
     );
     const productId = res.insertId;
 
     if (keysToInsert.length > 0) {
       const remark =
-        keySource === 'manual' ? '新建 SKU 手动录入初始卡密' : '新建 SKU 按初始余额自动生成';
+        productType === 'account'
+          ? '新建成品号 SKU 手动录入账号密码'
+          : keySource === 'manual'
+            ? '新建 SKU 手动录入初始卡密'
+            : '新建 SKU 按初始余额自动生成';
       for (let i = 0; i < keysToInsert.length; i += 500) {
         const chunk = keysToInsert.slice(i, i + 500);
         const values = chunk.map((k) => [
@@ -480,6 +511,7 @@ export async function createProduct(
     soldCount: Number(created.sold_count),
     maxPerOrder: Number(created.max_per_order),
     status: created.status === 'inactive' ? 'inactive' : 'active',
+    productType: normalizeProductType(created.product_type),
     updatedAt: new Date(created.updated_at).toISOString(),
     generatedKeyCount: keysToInsert.length,
     batchNo,
@@ -575,6 +607,7 @@ export async function updateProduct(
     soldCount: Number(r.sold_count),
     maxPerOrder: Number(r.max_per_order),
     status: r.status === 'inactive' ? 'inactive' : 'active',
+    productType: normalizeProductType(r.product_type),
     updatedAt: new Date(r.updated_at).toISOString(),
   };
 }
@@ -827,6 +860,12 @@ export async function voidAvailableCardKeys(
 
   if (result.voidedCount > 0) {
     await refreshStockAndBroadcast('card_keys_voided', result.affected);
+    for (const affectedProd of result.affected) {
+      void scheduleProductStockoutEmailIfSoldOut({
+        productId: affectedProd.id,
+        triggerReason: 'card_keys_voided',
+      });
+    }
     await recordAuditLog({
       actorId: admin.id,
       actorUsername: admin.username,
@@ -1086,7 +1125,7 @@ export async function importExcelCardKeys(input: {
     const cardKey = record.card_key ?? '';
     const remark = (record.remark ?? '').slice(0, 200);
 
-    if (cardKey.length < 4 || cardKey.length > 128 || /[\r\n\t\x00-\x1f]/.test(cardKey)) {
+    if (cardKey.length < 4 || cardKey.length > 256 || /[\r\n\t\x00-\x1f]/.test(cardKey)) {
       invalidRows += 1;
       if (issues.length < 100) {
         issues.push({

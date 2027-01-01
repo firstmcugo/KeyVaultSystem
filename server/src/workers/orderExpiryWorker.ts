@@ -3,7 +3,11 @@ import {
   tryCloseAlipayTradeOnExpire,
   tryReconcileOrderBeforeExpire,
 } from '../services/alipayService.js';
-import { retryPendingOrderEmails } from '../services/emailService.js';
+import {
+  retryPendingAdminOrderEmails,
+  retryPendingOrderEmails,
+  retryPendingStockoutEmails,
+} from '../services/emailService.js';
 
 let workerTimer: NodeJS.Timeout | null = null;
 let running = false;
@@ -30,6 +34,20 @@ export function startOrderExpiryWorker(intervalMs = 10_000): void {
       const retriedEmails = await retryPendingOrderEmails();
       if (retriedEmails > 0) {
         console.log(`[EmailWorker] Retried and sent ${retriedEmails} order confirmation email(s).`);
+      }
+
+      const retriedAdminOrderEmails = await retryPendingAdminOrderEmails();
+      if (retriedAdminOrderEmails > 0) {
+        console.log(
+          `[EmailWorker] Retried and sent ${retriedAdminOrderEmails} admin order-paid notification email(s).`
+        );
+      }
+
+      const retriedStockoutEmails = await retryPendingStockoutEmails();
+      if (retriedStockoutEmails > 0) {
+        console.log(
+          `[EmailWorker] Retried and sent ${retriedStockoutEmails} product stockout restock alert email(s).`
+        );
       }
     } catch (err) {
       console.error('[ExpiryWorker] Sweep error:', err instanceof Error ? err.message : err);

@@ -33,9 +33,14 @@ import {
 import { OrderError, fetchOrderRefunds } from '../services/orderService.js';
 import {
   EmailServiceError,
+  getAdminRestockAlertSettings,
   getEmailRuntimeStatus,
+  listRecentAdminOrderNotifications,
+  listRecentStockoutNotifications,
   resendOrderEmailByOrderNo,
+  sendAdminRestockTestEmail,
   sendAdminTestEmail,
+  updateAdminRestockAlertSettings,
 } from '../services/emailService.js';
 import { pool } from '../db/pool.js';
 import type { RowDataPacket } from 'mysql2/promise';
@@ -67,12 +72,13 @@ const productCreateSchema = z.object({
   priceCents: z.coerce.number().int().min(1).max(10_000_000),
   maxPerOrder: z.coerce.number().int().min(1).max(500).default(10),
   status: z.enum(['active', 'inactive']).default('active'),
+  productType: z.enum(['card_key', 'account']).default('card_key'),
   initialStockCount: z.coerce.number().int().min(0).max(5000).default(0),
-  initialKeys: z.array(z.string().trim().max(128)).max(5000).optional(),
+  initialKeys: z.array(z.string().trim().max(256)).max(5000).optional(),
 });
 
 const productUpdateSchema = productCreateSchema
-  .omit({ skuCode: true, initialStockCount: true, initialKeys: true })
+  .omit({ skuCode: true, productType: true, initialStockCount: true, initialKeys: true })
   .partial();
 
 const batchProductSchema = z.object({
@@ -101,8 +107,83 @@ const testEmailSchema = z.object({
   recipientEmail: z.string().trim().email('请输入有效的测试收件邮箱').max(160),
 });
 
+const restockEmailSettingsSchema = z.object({
+  recipientEmail: z.string().max(320),
+});
+
+const restockTestEmailSchema = z.object({
+  recipientEmail: z.string().max(320).optional(),
+});
+
 adminRoutes.get('/email/status', (_req, res) => {
   res.json(getEmailRuntimeStatus());
+});
+
+adminRoutes.get('/email/restock-settings', async (_req, res, next) => {
+  try {
+    const [settings, recentAlerts, recentOrderAlerts] = await Promise.all([
+      getAdminRestockAlertSettings(),
+      listRecentStockoutNotifications(20),
+      listRecentAdminOrderNotifications(20),
+    ]);
+    res.json({ settings, recentAlerts, recentOrderAlerts });
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRoutes.put('/email/restock-settings', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const parsed = restockEmailSettingsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? '管理员通知邮箱参数无效',
+      });
+      return;
+    }
+    const result = await updateAdminRestockAlertSettings({
+      recipientEmail: parsed.data.recipientEmail,
+      admin: req.user!,
+      ipAddress: getClientIp(req),
+    });
+    const [recentAlerts, recentOrderAlerts] = await Promise.all([
+      listRecentStockoutNotifications(20),
+      listRecentAdminOrderNotifications(20),
+    ]);
+    res.json({ ...result, recentAlerts, recentOrderAlerts });
+  } catch (err) {
+    if (err instanceof EmailServiceError) {
+      res.status(err.statusCode).json({ error: err.code, message: err.message });
+      return;
+    }
+    next(err);
+  }
+});
+
+adminRoutes.post('/email/restock-test', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const parsed = restockTestEmailSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? '测试收件邮箱参数无效',
+      });
+      return;
+    }
+    const result = await sendAdminRestockTestEmail({
+      recipientEmail: parsed.data.recipientEmail,
+      admin: req.user!,
+      ipAddress: getClientIp(req),
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof EmailServiceError) {
+      res.status(err.statusCode).json({ error: err.code, message: err.message });
+      return;
+    }
+    next(err);
+  }
 });
 
 adminRoutes.post('/email/test', async (req: AuthenticatedRequest, res, next) => {

@@ -1,4 +1,6 @@
 import type {
+  AdminOrderNotificationRecordDTO,
+  AdminRestockAlertSettingsDTO,
   AlipayQueryResultDTO,
   AlipayRuntimeStatusDTO,
   AuthUser,
@@ -11,6 +13,7 @@ import type {
   OrderRefundDTO,
   ProductDTO,
   ProductStatus,
+  StockoutNotificationRecordDTO,
 } from '../../../shared/types';
 
 export class ApiError extends Error {
@@ -215,6 +218,33 @@ export const api = {
 
   getAdminEmailStatus: () => request<EmailRuntimeStatusDTO>('/api/admin/email/status'),
 
+  getAdminRestockEmailSettings: () =>
+    request<{
+      settings: AdminRestockAlertSettingsDTO;
+      recentAlerts: StockoutNotificationRecordDTO[];
+      recentOrderAlerts: AdminOrderNotificationRecordDTO[];
+    }>('/api/admin/email/restock-settings'),
+
+  updateAdminRestockEmailSettings: (recipientEmail: string) =>
+    request<{
+      settings: AdminRestockAlertSettingsDTO;
+      recentAlerts: StockoutNotificationRecordDTO[];
+      recentOrderAlerts: AdminOrderNotificationRecordDTO[];
+      message: string;
+    }>('/api/admin/email/restock-settings', {
+      method: 'PUT',
+      body: JSON.stringify({ recipientEmail }),
+    }),
+
+  sendAdminRestockTestEmail: (recipientEmail?: string) =>
+    request<{ recipientEmail: string; messageId: string | null; message: string }>(
+      '/api/admin/email/restock-test',
+      {
+        method: 'POST',
+        body: JSON.stringify(recipientEmail ? { recipientEmail } : {}),
+      }
+    ),
+
   sendAdminTestEmail: (recipientEmail: string) =>
     request<{ recipientEmail: string; messageId: string | null; message: string }>(
       '/api/admin/email/test',
@@ -316,6 +346,7 @@ export const api = {
     priceCents: number;
     maxPerOrder: number;
     status: ProductStatus;
+    productType?: 'card_key' | 'account';
     initialStockCount?: number;
     initialKeys?: string[];
   }) =>

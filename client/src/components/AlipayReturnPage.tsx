@@ -229,14 +229,19 @@ export function AlipayReturnPage({
                 )}
               </div>
 
-              {(result.businessState === 'PAID' || isOrderPurchaseCompleted(result.order)) && (
-                <CardKeyUsageBox />
-              )}
+              {result.order.productType === 'card_key' &&
+                (result.businessState === 'PAID' || isOrderPurchaseCompleted(result.order)) && (
+                  <CardKeyUsageBox />
+                )}
 
               {result.order.deliveredKeys && result.order.deliveredKeys.length > 0 && (
                 <div>
                   <div className="kv-key-header">
-                    <span className="kv-label">自动发放的卡密明文</span>
+                    <span className="kv-label">
+                      {result.order.productType === 'account'
+                        ? '自动发放的成品号账号密码'
+                        : '自动发放的卡密明文'}
+                    </span>
                     <div style={{ display: 'flex', gap: 6 }}>
                       <button
                         type="button"
@@ -254,16 +259,20 @@ export function AlipayReturnPage({
                         type="button"
                         className="kv-btn kv-btn-subtle kv-btn-sm"
                         onClick={() => {
+                          const isAcc = result.order.productType === 'account';
                           const lines = [
-                            `淘淘快递员 自动发卡凭证`,
+                            `淘淘快递员 ${isAcc ? '成品号自动发货凭证' : '自动发卡凭证'}`,
                             `订单号: ${result.order.orderNo}`,
                             `支付宝交易号: ${result.order.paymentTradeNo ?? ''}`,
                             `发货时间: ${formatTime(result.order.deliveredAt)}`,
-                            `卡密使用地址: ${CARD_KEY_USAGE_URL}`,
+                            ...(!isAcc ? [`卡密使用地址: ${CARD_KEY_USAGE_URL}`] : []),
                             `----------------------------------------`,
                             ...result.order.deliveredKeys!.map((k, i) => `${i + 1}. ${k.keyCode}`),
                           ];
-                          downloadTextFile(`${result.order.orderNo}-keys.txt`, lines.join('\n'));
+                          downloadTextFile(
+                            `${result.order.orderNo}-${isAcc ? 'accounts' : 'keys'}.txt`,
+                            lines.join('\n')
+                          );
                         }}
                       >
                         导出 TXT

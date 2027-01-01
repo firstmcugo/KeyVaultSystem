@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS `users` (
   KEY `idx_users_role_status` (`role`, `status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
--- 2. Products (Card-Key SKUs)
+-- 2. Products (Card-Key & Finished Account SKUs)
 CREATE TABLE IF NOT EXISTS `products` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   `sku_code` VARCHAR(64) NOT NULL,
@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS `products` (
   `sold_count` INT UNSIGNED NOT NULL DEFAULT 0,
   `max_per_order` INT UNSIGNED NOT NULL DEFAULT 10,
   `status` ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
+  `product_type` ENUM('card_key', 'account') NOT NULL DEFAULT 'card_key',
   `version` INT UNSIGNED NOT NULL DEFAULT 0,
   `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -67,6 +68,7 @@ CREATE TABLE IF NOT EXISTS `orders` (
   `product_id` BIGINT UNSIGNED NOT NULL,
   `sku_code_snapshot` VARCHAR(64) NOT NULL,
   `product_name_snapshot` VARCHAR(160) NOT NULL,
+  `product_type` ENUM('card_key', 'account') NOT NULL DEFAULT 'card_key',
   `unit_price_cents` INT UNSIGNED NOT NULL,
   `quantity` INT UNSIGNED NOT NULL,
   `total_amount_cents` BIGINT UNSIGNED NOT NULL,
@@ -227,4 +229,69 @@ CREATE TABLE IF NOT EXISTS `email_notifications` (
   KEY `idx_email_notif_status_retry` (`status`, `next_retry_at`),
   KEY `idx_email_notif_order_no` (`order_no`),
   CONSTRAINT `fk_email_notif_order` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- 11. System Settings (Admin-configurable runtime preferences, e.g. restock alert email)
+CREATE TABLE IF NOT EXISTS `system_settings` (
+  `setting_key` VARCHAR(64) NOT NULL,
+  `setting_value` VARCHAR(500) NOT NULL DEFAULT '',
+  `updated_by` VARCHAR(64) NOT NULL DEFAULT 'system',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`setting_key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- 12. Product Stockout Restock Notifications Ledger (per-cycle dedup & retry)
+CREATE TABLE IF NOT EXISTS `stockout_notifications` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `product_id` BIGINT UNSIGNED NOT NULL,
+  `sku_code` VARCHAR(64) NOT NULL,
+  `product_name` VARCHAR(160) NOT NULL,
+  `trigger_reason` VARCHAR(64) NOT NULL DEFAULT 'order_delivered',
+  `trigger_order_no` VARCHAR(40) NULL,
+  `recipient_email` VARCHAR(320) NOT NULL DEFAULT '',
+  `subject` VARCHAR(255) NOT NULL DEFAULT '',
+  `status` ENUM('pending', 'sent', 'failed', 'skipped_unconfigured') NOT NULL DEFAULT 'pending',
+  `active_cycle_flag` TINYINT UNSIGNED NULL DEFAULT 1,
+  `attempt_count` INT UNSIGNED NOT NULL DEFAULT 0,
+  `provider_message_id` VARCHAR(255) NULL,
+  `last_error` VARCHAR(500) NULL,
+  `next_retry_at` DATETIME NULL,
+  `sent_at` DATETIME NULL,
+  `resolved_at` DATETIME NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_stockout_prod_active_cycle` (`product_id`, `active_cycle_flag`),
+  KEY `idx_stockout_status_retry` (`status`, `next_retry_at`),
+  KEY `idx_stockout_created` (`created_at`),
+  CONSTRAINT `fk_stockout_notif_product` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- 13. Admin Order Paid Notifications Ledger (shares admin_restock_email, idempotent & retryable)
+CREATE TABLE IF NOT EXISTS `admin_order_notifications` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `order_id` BIGINT UNSIGNED NOT NULL,
+  `order_no` VARCHAR(40) NOT NULL,
+  `event_type` ENUM('order_delivered', 'order_paid_pending_fulfillment') NOT NULL DEFAULT 'order_delivered',
+  `sku_code` VARCHAR(64) NOT NULL DEFAULT '',
+  `product_name` VARCHAR(160) NOT NULL DEFAULT '',
+  `quantity` INT UNSIGNED NOT NULL DEFAULT 1,
+  `total_amount_cents` BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  `buyer_email` VARCHAR(160) NOT NULL DEFAULT '',
+  `recipient_email` VARCHAR(320) NOT NULL DEFAULT '',
+  `subject` VARCHAR(255) NOT NULL DEFAULT '',
+  `status` ENUM('pending', 'sent', 'failed', 'skipped_unconfigured') NOT NULL DEFAULT 'pending',
+  `attempt_count` INT UNSIGNED NOT NULL DEFAULT 0,
+  `provider_message_id` VARCHAR(255) NULL,
+  `last_error` VARCHAR(500) NULL,
+  `next_retry_at` DATETIME NULL,
+  `sent_at` DATETIME NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_admin_order_notif_order_event` (`order_id`, `event_type`),
+  KEY `idx_admin_order_notif_status_retry` (`status`, `next_retry_at`),
+  KEY `idx_admin_order_notif_created` (`created_at`),
+  CONSTRAINT `fk_admin_order_notif_order` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

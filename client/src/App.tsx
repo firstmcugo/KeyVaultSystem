@@ -11,7 +11,7 @@ import { AuthModal } from './components/AuthModal';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AlipayReturnPage } from './components/AlipayReturnPage';
 import { TweaksPanel } from './components/TweaksPanel';
-import { formatYuan } from './utils/format';
+import { formatYuan, productTypeUnit } from './utils/format';
 import {
   cleanupAlipayOverlay,
   consumePendingAlipayReturn,
@@ -47,6 +47,7 @@ function matchesFuzzyQuery(product: ProductDTO, rawQuery: string): boolean {
     product.name,
     product.category,
     product.description,
+    product.productType === 'account' ? '成品号 账号密码' : '卡密',
     `${(product.priceCents / 100).toFixed(2)}`,
     `${Math.floor(product.priceCents / 100)}元`,
   ]
@@ -480,7 +481,9 @@ export function App() {
                           color: selectedSoldOut ? 'var(--kv-led-off)' : 'var(--kv-led-ok)',
                         }}
                       >
-                        {selectedSoldOut ? '余额不足' : `余 ${selectedProduct.stockCount} 张`}
+                        {selectedSoldOut
+                          ? '余额不足'
+                          : `余 ${selectedProduct.stockCount} ${productTypeUnit(selectedProduct.productType)}`}
                       </span>
                     </div>
                   </div>

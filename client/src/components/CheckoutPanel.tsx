@@ -11,6 +11,7 @@ import {
   emailNotificationStatusLabel,
   formatTime,
   formatYuan,
+  productTypeUnit,
 } from '../utils/format';
 import { submitAlipayPaymentHtml } from '../utils/alipayLauncher';
 import { CARD_KEY_USAGE_URL, CardKeyUsageBox } from './CardKeyUsageBox';
@@ -116,6 +117,8 @@ export function CheckoutPanel({
 
   const maxAllowed = Math.min(product.stockCount, product.maxPerOrder);
   const isSoldOut = product.stockCount <= 0;
+  const isAccount = product.productType === 'account';
+  const unitLabel = productTypeUnit(product.productType);
   const totalCents = product.priceCents * quantity;
 
   const resetToForm = () => {
@@ -270,19 +273,20 @@ export function CheckoutPanel({
 
   const exportDeliveredTxt = () => {
     if (!activeOrder?.deliveredKeys?.length) return;
+    const isAcc = activeOrder.productType === 'account';
     const lines = [
-      `淘淘快递员 自动发卡凭证`,
+      `淘淘快递员 ${isAcc ? '成品号自动发货凭证' : '自动发卡凭证'}`,
       `订单号: ${activeOrder.orderNo}`,
       `支付方式: 支付宝 (Alipay)`,
       `支付宝交易号: ${activeOrder.paymentTradeNo ?? ''}`,
       `商品: ${activeOrder.productName} (${activeOrder.skuCode})`,
-      `数量: ${activeOrder.quantity} 张 | 实付: ${formatYuan(activeOrder.totalAmountCents)}`,
+      `数量: ${activeOrder.quantity} ${productTypeUnit(activeOrder.productType)} | 实付: ${formatYuan(activeOrder.totalAmountCents)}`,
       `发货时间: ${formatTime(activeOrder.deliveredAt)}`,
-      `卡密使用地址: ${CARD_KEY_USAGE_URL}`,
+      ...(!isAcc ? [`卡密使用地址: ${CARD_KEY_USAGE_URL}`] : []),
       `----------------------------------------`,
       ...activeOrder.deliveredKeys.map((k, idx) => `${idx + 1}. ${k.keyCode}`),
     ];
-    downloadTextFile(`${activeOrder.orderNo}-keys.txt`, lines.join('\n'));
+    downloadTextFile(`${activeOrder.orderNo}-${isAcc ? 'accounts' : 'keys'}.txt`, lines.join('\n'));
   };
 
   const formatCountdown = (sec: number) => {
@@ -345,9 +349,14 @@ export function CheckoutPanel({
                     fontSize: 15.5,
                     fontWeight: 600,
                     letterSpacing: '-0.015em',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    flexWrap: 'wrap',
                   }}
                 >
-                  {product.name}
+                  <span>{product.name}</span>
+                  {isAccount && <span className="kv-account-pill">成品号</span>}
                 </div>
               </div>
 
@@ -372,14 +381,14 @@ export function CheckoutPanel({
                       color: isSoldOut ? 'var(--kv-led-off)' : 'var(--kv-led-ok)',
                     }}
                   >
-                    {product.stockCount} 张
+                    {product.stockCount} {unitLabel}
                   </div>
                 </div>
               </div>
 
               {isSoldOut ? (
                 <div className="kv-alert kv-alert-error">
-                  该规格卡密当前可用余额为 <strong>0 张</strong>，系统已自动锁定下单入口。请选择其他有现货规格，待补货后页面将自动解锁。
+                  该规格当前可用余额为 <strong>0 {unitLabel}</strong>，系统已自动锁定下单入口。请选择其他有现货规格，待补货后页面将自动解锁。
                 </div>
               ) : !user ? (
                 <div className="kv-alert kv-alert-warn">
@@ -391,7 +400,7 @@ export function CheckoutPanel({
                     <div>
                       <div className="kv-label">购买数量</div>
                       <div style={{ fontSize: 11.5, color: 'var(--kv-ink-muted)' }}>
-                        单笔最多可选 {maxAllowed} 张
+                        单笔最多可选 {maxAllowed} {unitLabel}
                       </div>
                     </div>
                     <div className="kv-stepper">
@@ -647,7 +656,8 @@ export function CheckoutPanel({
                 <div className="kv-kv-row">
                   <span className="k">实付 / 数量</span>
                   <span className="v mono">
-                    {formatYuan(activeOrder.totalAmountCents)} / {activeOrder.quantity} 张
+                    {formatYuan(activeOrder.totalAmountCents)} / {activeOrder.quantity}{' '}
+                    {productTypeUnit(activeOrder.productType)}
                   </span>
                 </div>
                 <div className="kv-kv-row">
@@ -661,11 +671,15 @@ export function CheckoutPanel({
                 </div>
               </div>
 
-              <CardKeyUsageBox compact />
+              {activeOrder.productType === 'card_key' && <CardKeyUsageBox compact />}
 
               <div>
                 <div className="kv-key-header">
-                  <span className="kv-label">自动发放的卡密明文</span>
+                  <span className="kv-label">
+                    {activeOrder.productType === 'account'
+                      ? '自动发放的成品号账号密码'
+                      : '自动发放的卡密明文'}
+                  </span>
                   <div style={{ display: 'flex', gap: 6 }}>
                     <button
                       type="button"

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  AdminOrderNotificationRecordDTO,
+  AdminRestockAlertSettingsDTO,
   AuthUser,
   CardKeyAdminDTO,
   EmailRuntimeStatusDTO,
@@ -7,6 +9,7 @@ import type {
   OrderRefundDTO,
   ProductDTO,
   ProductStatus,
+  StockoutNotificationRecordDTO,
 } from '../../../shared/types';
 import { api, ApiError } from '../api/client';
 import {
@@ -54,6 +57,12 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
   const [emailStatus, setEmailStatus] = useState<EmailRuntimeStatusDTO | null>(null);
   const [testEmailTo, setTestEmailTo] = useState('');
   const [testEmailBusy, setTestEmailBusy] = useState(false);
+  const [restockSettings, setRestockSettings] = useState<AdminRestockAlertSettingsDTO | null>(null);
+  const [restockEmailInput, setRestockEmailInput] = useState('');
+  const [restockAlerts, setRestockAlerts] = useState<StockoutNotificationRecordDTO[]>([]);
+  const [adminOrderAlerts, setAdminOrderAlerts] = useState<AdminOrderNotificationRecordDTO[]>([]);
+  const [restockSaveBusy, setRestockSaveBusy] = useState(false);
+  const [restockTestBusy, setRestockTestBusy] = useState(false);
   const [orderActionBusy, setOrderActionBusy] = useState<string | null>(null);
   const [refundOrderTarget, setRefundOrderTarget] = useState<{
     orderNo: string;
@@ -90,6 +99,7 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
   const [batchCategory, setBatchCategory] = useState('');
 
   const [newSkuForm, setNewSkuForm] = useState({
+    productType: 'card_key' as 'card_key' | 'account',
     skuCode: '',
     name: '',
     category: '',
@@ -162,13 +172,30 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
     setOrdersData(oRes);
   }, [orderStatusFilter, orderSearch, orderPage, orderPageSize]);
 
+  const loadRestockEmailSettings = useCallback(async () => {
+    const res = await api.getAdminRestockEmailSettings().catch(() => null);
+    if (res) {
+      setRestockSettings(res.settings);
+      setRestockEmailInput(res.settings.recipientEmail);
+      setRestockAlerts(res.recentAlerts);
+      setAdminOrderAlerts(res.recentOrderAlerts ?? []);
+    }
+  }, []);
+
   const loadUsersAndEmailStatus = useCallback(async () => {
-    const [uRes, eRes] = await Promise.all([
+    const [uRes, eRes, rRes] = await Promise.all([
       api.getAdminUsers(),
       api.getAdminEmailStatus().catch(() => null),
+      api.getAdminRestockEmailSettings().catch(() => null),
     ]);
     setUsersData(uRes.users);
     if (eRes) setEmailStatus(eRes);
+    if (rRes) {
+      setRestockSettings(rRes.settings);
+      setRestockEmailInput(rRes.settings.recipientEmail);
+      setRestockAlerts(rRes.recentAlerts);
+      setAdminOrderAlerts(rRes.recentOrderAlerts ?? []);
+    }
   }, []);
 
   const loadOrdersAndUsers = useCallback(async () => {
@@ -231,7 +258,7 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
       try {
         if (tab === 'overview') await loadOverview();
         if (tab === 'orders') await loadUsersAndEmailStatus();
-        if (tab === 'inventory') await loadAllProducts();
+        if (tab === 'inventory') await Promise.all([loadAllProducts(), loadRestockEmailSettings()]);
         if (tab === 'excel') await loadExcelHistory();
         if (tab === 'audit') await loadAuditLogs();
       } catch (err) {
@@ -244,6 +271,7 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
     loadOverview,
     loadUsersAndEmailStatus,
     loadAllProducts,
+    loadRestockEmailSettings,
     loadExcelHistory,
     loadAuditLogs,
   ]);
@@ -354,6 +382,55 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
     }
   };
 
+  const handleSaveRestockEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (restockSaveBusy) return;
+    setRestockSaveBusy(true);
+    try {
+      const res = await api.updateAdminRestockEmailSettings(restockEmailInput.trim());
+      setRestockSettings(res.settings);
+      setRestockEmailInput(res.settings.recipientEmail);
+      setRestockAlerts(res.recentAlerts);
+      setAdminOrderAlerts(res.recentOrderAlerts ?? []);
+      showNotice('ok', res.message);
+    } catch (err) {
+      showNotice('error', err instanceof ApiError ? err.message : '保存管理员通知邮箱失败');
+    } finally {
+      setRestockSaveBusy(false);
+    }
+  };
+
+  const handleClearRestockEmail = async () => {
+    if (restockSaveBusy) return;
+    setRestockSaveBusy(true);
+    try {
+      const res = await api.updateAdminRestockEmailSettings('');
+      setRestockSettings(res.settings);
+      setRestockEmailInput('');
+      setRestockAlerts(res.recentAlerts);
+      setAdminOrderAlerts(res.recentOrderAlerts ?? []);
+      showNotice('ok', res.message);
+    } catch (err) {
+      showNotice('error', err instanceof ApiError ? err.message : '清空管理员通知邮箱失败');
+    } finally {
+      setRestockSaveBusy(false);
+    }
+  };
+
+  const handleSendRestockTestEmail = async () => {
+    if (restockTestBusy) return;
+    setRestockTestBusy(true);
+    try {
+      const target = restockEmailInput.trim() || restockSettings?.recipientEmail || undefined;
+      const res = await api.sendAdminRestockTestEmail(target);
+      showNotice('ok', res.message);
+    } catch (err) {
+      showNotice('error', err instanceof ApiError ? err.message : '发送测试补货提醒邮件失败');
+    } finally {
+      setRestockTestBusy(false);
+    }
+  };
+
   const openRefundModal = async (o: {
     orderNo: string;
     totalAmountCents: number;
@@ -429,7 +506,10 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter((line) => line.length > 0);
-      const initialStockCount = Math.floor(Number(newSkuForm.initialStockCount || 0));
+      const isAccountType = newSkuForm.productType === 'account';
+      const initialStockCount = isAccountType
+        ? manualLines.length
+        : Math.floor(Number(newSkuForm.initialStockCount || 0));
       if (!Number.isInteger(initialStockCount) || initialStockCount < 0 || initialStockCount > 5000) {
         showNotice('error', '初始库存余额须为 0 ~ 5000 的整数');
         return;
@@ -445,10 +525,12 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
         priceCents,
         maxPerOrder: Number(newSkuForm.maxPerOrder) || 10,
         status: newSkuForm.status,
+        productType: newSkuForm.productType,
         initialStockCount: manualLines.length > 0 ? manualLines.length : initialStockCount,
         ...(manualLines.length > 0 ? { initialKeys: manualLines } : {}),
       });
       setNewSkuForm({
+        productType: newSkuForm.productType,
         skuCode: '',
         name: '',
         category: '',
@@ -458,13 +540,15 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
         maxPerOrder: '10',
         status: 'active',
         description: '',
-        deliveryNote: '支付宝付款成功后系统实时自动发放卡密。',
+        deliveryNote: isAccountType
+          ? '支付宝付款成功后系统实时自动发放成品号账号密码，请妥善保存。'
+          : '支付宝付款成功后系统实时自动发放卡密。',
       });
       showNotice(
         'ok',
         res.product.generatedKeyCount > 0
-          ? `新商品 ${res.product.skuCode} 创建成功！已同步写入 ${res.product.generatedKeyCount} 张加密卡密（批次 ${res.product.batchNo}），当前余额 ${res.product.stockCount} 张并已推送前台。`
-          : `新商品 ${res.product.skuCode} 创建成功（当前初始余额 0 张），已同步布隆过滤器与前台目录。`
+          ? `新${isAccountType ? '成品号' : '卡密'}商品 ${res.product.skuCode} 创建成功！已同步写入 ${res.product.generatedKeyCount} ${isAccountType ? '个加密成品号账号密码' : '张加密卡密'}（批次 ${res.product.batchNo}），当前余额 ${res.product.stockCount} ${isAccountType ? '个' : '张'}并已推送前台。`
+          : `新${isAccountType ? '成品号' : '卡密'}商品 ${res.product.skuCode} 创建成功（当前初始余额 0 ${isAccountType ? '个' : '张'}），已同步布隆过滤器与前台目录。`
       );
       setSkuPage(1);
       setKeyPage(1);
@@ -834,7 +918,7 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                   aria-hidden="true"
                 />
               )}
-              <span>支付成功自动邮件通知服务（SMTP）</span>
+              <span>邮件通知与管理员提醒（SMTP）</span>
             </button>
           </div>
 
@@ -846,7 +930,7 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                     className={`kv-led ${emailStatus?.configured ? 'kv-led-ok' : 'kv-led-warn'}`}
                     aria-hidden="true"
                   />
-                  <span className="kv-panel-title">支付成功自动邮件通知服务（SMTP）</span>
+                  <span className="kv-panel-title">邮件通知服务与管理员自动提醒（SMTP）</span>
                 </div>
                 <span className="mono" style={{ fontSize: 12, color: 'var(--kv-ink-muted)' }}>
                   {emailStatus
@@ -858,44 +942,402 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
               </div>
               <div
                 className="kv-panel-body kv-scroll-body"
-                style={{
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  justifyContent: 'space-between',
-                  gap: 12,
-                  flexWrap: 'wrap',
-                }}
+                style={{ display: 'flex', flexDirection: 'column', gap: 20 }}
               >
-                <div style={{ fontSize: 13, color: 'var(--kv-ink-secondary)', flex: '1 1 320px' }}>
-                  {!emailStatus
-                    ? '正在读取 SMTP 邮件服务运行状态...'
-                    : emailStatus.configured
-                      ? 'SMTP 已就绪：买家支付宝付款并自动发货后，系统将自动发送完整订单核对单与卡密凭证至其下单填写的接收与核对邮箱（失败自动重试，后台可随时手动重发）。'
-                      : (emailStatus.missingMessage ??
-                        '尚未配置 SMTP 参数。请在项目根目录 .env 中设置 SMTP_HOST、SMTP_PORT、SMTP_USER、SMTP_PASS 后重启后端。')}
-                </div>
-                <form
-                  onSubmit={(e) => void handleSendTestEmail(e)}
-                  className="kv-admin-toolbar"
+                {/* 1. Buyer order delivery SMTP test */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    flexWrap: 'wrap',
+                    paddingBottom: 18,
+                    borderBottom: '1px solid var(--kv-border-subtle)',
+                  }}
                 >
-                  <input
-                    type="email"
-                    className="kv-input mono"
-                    style={{ width: 220, height: 34 }}
-                    placeholder="输入测试收件邮箱"
-                    value={testEmailTo}
-                    onChange={(e) => setTestEmailTo(e.target.value)}
-                    disabled={!emailStatus?.configured || testEmailBusy}
-                    required
-                  />
-                  <button
-                    type="submit"
-                    className="kv-btn kv-btn-subtle kv-btn-sm"
-                    disabled={!emailStatus?.configured || testEmailBusy}
+                  <div style={{ fontSize: 13, color: 'var(--kv-ink-secondary)', flex: '1 1 320px' }}>
+                    <div style={{ fontWeight: 600, color: 'var(--kv-ink)', marginBottom: 4 }}>
+                      SMTP 发信服务状态（买家发卡凭证 &amp; 管理员新订单付款通知 &amp; 售罄补货告警共用）
+                    </div>
+                    {!emailStatus
+                      ? '正在读取 SMTP 邮件服务运行状态...'
+                      : emailStatus.configured
+                        ? 'SMTP 已就绪：买家支付并自动发货后会向买家发送卡密凭证邮件，同时向下方管理员邮箱发送新订单付款成功通知；任意在售商品售罄时自动发送补货提醒（失败自动重试）。'
+                        : (emailStatus.missingMessage ??
+                          '尚未配置 SMTP 参数。请在项目根目录 .env 中设置 SMTP_HOST、SMTP_PORT、SMTP_USER、SMTP_PASS 后重启后端。')}
+                  </div>
+                  <form
+                    onSubmit={(e) => void handleSendTestEmail(e)}
+                    className="kv-admin-toolbar"
                   >
-                    {testEmailBusy ? '发送中...' : '发送测试邮件'}
-                  </button>
-                </form>
+                    <input
+                      type="email"
+                      className="kv-input mono"
+                      style={{ width: 220, height: 34 }}
+                      placeholder="输入测试收件邮箱"
+                      value={testEmailTo}
+                      onChange={(e) => setTestEmailTo(e.target.value)}
+                      disabled={!emailStatus?.configured || testEmailBusy}
+                      required
+                    />
+                    <button
+                      type="submit"
+                      className="kv-btn kv-btn-subtle kv-btn-sm"
+                      disabled={!emailStatus?.configured || testEmailBusy}
+                    >
+                      {testEmailBusy ? '发送中...' : '发送连通测试邮件'}
+                    </button>
+                  </form>
+                </div>
+
+                {/* 2. Manual Admin Restock Alert Email Configuration */}
+                <div
+                  style={{
+                    padding: '16px 18px',
+                    borderRadius: 'var(--kv-radius-card)',
+                    border: '1px solid var(--kv-border-subtle)',
+                    background: 'var(--kv-surface-subtle)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 12,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span
+                        className={`kv-led ${
+                          restockSettings?.enabled
+                            ? emailStatus?.configured
+                              ? 'kv-led-ok'
+                              : 'kv-led-warn'
+                            : 'kv-led-warn'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span style={{ fontSize: 14.5, fontWeight: 600 }}>
+                        管理员通知邮箱（新订单付款成功 &amp; 商品售罄补货共用）
+                      </span>
+                    </div>
+                    <span
+                      className={`kv-status-tag ${
+                        restockSettings?.enabled
+                          ? emailStatus?.configured
+                            ? 'is-ok'
+                            : 'is-warn'
+                          : 'is-warn'
+                      }`}
+                    >
+                      {restockSettings?.enabled
+                        ? emailStatus?.configured
+                          ? '已启用管理员邮件通知'
+                          : '邮箱已保存 · 待配置 SMTP'
+                        : '未设置管理员邮箱'}
+                    </span>
+                  </div>
+
+                  <p style={{ fontSize: 12.5, color: 'var(--kv-ink-secondary)', lineHeight: 1.6 }}>
+                    以下管理员邮箱同时用于两类自动提醒：① <strong>用户下单付款成功</strong>后即时发送含订单号、买家信息、实付金额与剩余库存的成交通知；② 任意在售商品库存清零（可用余额变为 <strong>0 张/个</strong>）时发送售罄补货告警（同一售罄周期内每个商品仅发送一次，补货后自动重新开启监控）。支持填写单个邮箱或用英文逗号分隔的多个邮箱（最多 5 个）。
+                  </p>
+
+                  <form
+                    onSubmit={(e) => void handleSaveRestockEmail(e)}
+                    className="kv-admin-toolbar"
+                    style={{ alignItems: 'stretch' }}
+                  >
+                    <input
+                      type="text"
+                      className="kv-input mono"
+                      style={{ flex: '1 1 300px', minWidth: 240, height: 36 }}
+                      placeholder="例如 admin@example.com（多个邮箱用英文逗号分隔）"
+                      aria-label="管理员通知邮箱"
+                      value={restockEmailInput}
+                      onChange={(e) => setRestockEmailInput(e.target.value)}
+                      disabled={restockSaveBusy}
+                    />
+                    <button
+                      type="submit"
+                      className="kv-btn kv-btn-primary kv-btn-sm"
+                      style={{ height: 36 }}
+                      disabled={restockSaveBusy}
+                    >
+                      {restockSaveBusy ? '保存中...' : '保存邮箱'}
+                    </button>
+                    <button
+                      type="button"
+                      className="kv-btn kv-btn-subtle kv-btn-sm"
+                      style={{ height: 36 }}
+                      disabled={
+                        !emailStatus?.configured ||
+                        restockTestBusy ||
+                        (!restockEmailInput.trim() && !restockSettings?.enabled)
+                      }
+                      onClick={() => void handleSendRestockTestEmail()}
+                    >
+                      {restockTestBusy ? '发送中...' : '发送测试提醒'}
+                    </button>
+                    {restockSettings?.enabled && (
+                      <button
+                        type="button"
+                        className="kv-btn kv-btn-danger kv-btn-sm"
+                        style={{ height: 36 }}
+                        disabled={restockSaveBusy}
+                        onClick={() => void handleClearRestockEmail()}
+                      >
+                        清空停用
+                      </button>
+                    )}
+                  </form>
+
+                  <div className="mono" style={{ fontSize: 12, color: 'var(--kv-ink-muted)' }}>
+                    {restockSettings?.enabled ? (
+                      <>
+                        当前生效邮箱：<strong style={{ color: 'var(--kv-ink)' }}>{restockSettings.recipientEmail}</strong>
+                        {restockSettings.updatedAt && (
+                          <>
+                            {' '}· 最近更新：{restockSettings.updatedBy || 'admin'} @ {formatTime(restockSettings.updatedAt)}
+                          </>
+                        )}
+                      </>
+                    ) : (
+                      '当前尚未配置管理员通知邮箱，请在上方输入邮箱并点击「保存邮箱」以开启新订单付款与商品售罄提醒。'
+                    )}
+                  </div>
+                </div>
+
+                {/* 3. Recent Admin Order Paid Notification History */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                    }}
+                  >
+                    <span style={{ fontSize: 14, fontWeight: 600 }}>
+                      最近新订单付款管理员通知记录（最近 {adminOrderAlerts.length} 条）
+                    </span>
+                    <button
+                      type="button"
+                      className="kv-btn kv-btn-subtle kv-btn-sm"
+                      onClick={() => void loadRestockEmailSettings()}
+                    >
+                      刷新记录
+                    </button>
+                  </div>
+
+                  <div
+                    style={{
+                      border: '1px solid var(--kv-border-subtle)',
+                      borderRadius: 'var(--kv-radius-control)',
+                      overflowX: 'auto',
+                    }}
+                  >
+                    <table className="kv-table">
+                      <thead>
+                        <tr>
+                          <th>订单号 / 买家邮箱</th>
+                          <th>商品 / 数量 / 实付</th>
+                          <th>通知邮箱</th>
+                          <th>邮件状态</th>
+                          <th>触发时间</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {adminOrderAlerts.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} style={{ textAlign: 'center', color: 'var(--kv-ink-muted)' }}>
+                              暂无新订单付款管理员通知记录
+                            </td>
+                          </tr>
+                        ) : (
+                          adminOrderAlerts.map((item) => {
+                            const em = emailNotificationStatusLabel(item.status);
+                            return (
+                              <tr key={item.id}>
+                                <td>
+                                  <div className="mono" style={{ fontWeight: 500 }}>
+                                    {item.orderNo}
+                                  </div>
+                                  <div className="mono" style={{ fontSize: 11.5, color: 'var(--kv-ink-muted)' }}>
+                                    {item.buyerEmail}
+                                  </div>
+                                </td>
+                                <td>
+                                  <div>{item.productName}</div>
+                                  <div className="mono" style={{ fontSize: 11.5, color: 'var(--kv-ink-muted)' }}>
+                                    {item.skuCode} · ×{item.quantity} · {formatYuan(item.totalAmountCents)}
+                                    {item.eventType === 'order_paid_pending_fulfillment' ? '（待人工补发）' : ''}
+                                  </div>
+                                </td>
+                                <td className="mono" style={{ fontSize: 12 }}>
+                                  {item.recipientEmail || '（未设置）'}
+                                </td>
+                                <td>
+                                  <span
+                                    className={`kv-status-tag ${em.tone !== 'neutral' ? `is-${em.tone}` : ''}`}
+                                    title={
+                                      item.sentAt
+                                        ? `发送时间：${formatTime(item.sentAt)}`
+                                        : (item.lastError ?? '')
+                                    }
+                                  >
+                                    <span
+                                      className={`kv-led kv-led-${em.tone === 'neutral' ? 'accent' : em.tone}`}
+                                    />
+                                    <span>{em.text}</span>
+                                  </span>
+                                  {item.lastError && item.status !== 'sent' && (
+                                    <div style={{ fontSize: 11, color: 'var(--kv-ink-muted)', marginTop: 3 }}>
+                                      {item.lastError}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="mono" style={{ fontSize: 12, color: 'var(--kv-ink-secondary)' }}>
+                                  <div>{formatTime(item.createdAt)}</div>
+                                  {item.sentAt && (
+                                    <div style={{ fontSize: 11, color: 'var(--kv-led-ok)' }}>
+                                      发: {formatTime(item.sentAt)}
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* 4. Recent Product Stockout Alert History */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                    }}
+                  >
+                    <span style={{ fontSize: 14, fontWeight: 600 }}>
+                      最近商品售罄补货通知记录（最近 {restockAlerts.length} 条）
+                    </span>
+                    <button
+                      type="button"
+                      className="kv-btn kv-btn-subtle kv-btn-sm"
+                      onClick={() => void loadRestockEmailSettings()}
+                    >
+                      刷新记录
+                    </button>
+                  </div>
+
+                  <div
+                    style={{
+                      border: '1px solid var(--kv-border-subtle)',
+                      borderRadius: 'var(--kv-radius-control)',
+                      overflowX: 'auto',
+                    }}
+                  >
+                    <table className="kv-table">
+                      <thead>
+                        <tr>
+                          <th>售罄商品 / SKU</th>
+                          <th>触发来源 / 订单号</th>
+                          <th>通知邮箱</th>
+                          <th>邮件状态</th>
+                          <th>库存周期</th>
+                          <th>触发时间</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {restockAlerts.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} style={{ textAlign: 'center', color: 'var(--kv-ink-muted)' }}>
+                              暂无商品售罄补货告警记录
+                            </td>
+                          </tr>
+                        ) : (
+                          restockAlerts.map((item) => {
+                            const em = emailNotificationStatusLabel(item.status);
+                            const triggerText =
+                              item.triggerReason === 'order_delivered'
+                                ? '成交发货售罄'
+                                : item.triggerReason === 'late_pay_stock_shortage'
+                                  ? '延迟支付缺货'
+                                  : item.triggerReason === 'card_keys_voided'
+                                    ? '后台作废归零'
+                                    : item.triggerReason;
+                            return (
+                              <tr key={item.id}>
+                                <td>
+                                  <div style={{ fontWeight: 500 }}>{item.productName}</div>
+                                  <div className="mono" style={{ fontSize: 11.5, color: 'var(--kv-ink-muted)' }}>
+                                    {item.skuCode}
+                                  </div>
+                                </td>
+                                <td>
+                                  <div>{triggerText}</div>
+                                  {item.triggerOrderNo && (
+                                    <div className="mono" style={{ fontSize: 11.5, color: 'var(--kv-ink-muted)' }}>
+                                      {item.triggerOrderNo}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="mono" style={{ fontSize: 12 }}>
+                                  {item.recipientEmail || '（未设置）'}
+                                </td>
+                                <td>
+                                  <span
+                                    className={`kv-status-tag ${em.tone !== 'neutral' ? `is-${em.tone}` : ''}`}
+                                    title={
+                                      item.sentAt
+                                        ? `发送时间：${formatTime(item.sentAt)}`
+                                        : (item.lastError ?? '')
+                                    }
+                                  >
+                                    <span
+                                      className={`kv-led kv-led-${em.tone === 'neutral' ? 'accent' : em.tone}`}
+                                    />
+                                    <span>{em.text}</span>
+                                  </span>
+                                  {item.lastError && item.status !== 'sent' && (
+                                    <div style={{ fontSize: 11, color: 'var(--kv-ink-muted)', marginTop: 3 }}>
+                                      {item.lastError}
+                                    </div>
+                                  )}
+                                </td>
+                                <td>
+                                  <span className={`kv-status-tag ${item.activeCycle ? 'is-off' : 'is-ok'}`}>
+                                    <span className={`kv-led ${item.activeCycle ? 'kv-led-off' : 'kv-led-ok'}`} />
+                                    <span>{item.activeCycle ? '待补货' : '已补货恢复'}</span>
+                                  </span>
+                                </td>
+                                <td className="mono" style={{ fontSize: 12, color: 'var(--kv-ink-secondary)' }}>
+                                  <div>{formatTime(item.createdAt)}</div>
+                                  {item.sentAt && (
+                                    <div style={{ fontSize: 11, color: 'var(--kv-led-ok)' }}>
+                                      发: {formatTime(item.sentAt)}
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
               </div>
             </section>
           )}
@@ -1173,35 +1615,74 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
       {/* TAB 3: SKUs & CARD KEYS (Secondary Sub-Tabs: no vertical scrolling required) */}
       {tab === 'inventory' && (
         <div className="kv-page-flex">
-          <div className="kv-segment-bar" role="tablist" aria-label="商品与卡密配置子页面">
+          <div
+            className="kv-pin"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div className="kv-segment-bar" role="tablist" aria-label="商品与卡密配置子页面">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={inventorySubTab === 'skus'}
+                className={`kv-segment-btn ${inventorySubTab === 'skus' ? 'is-active' : ''}`}
+                onClick={() => setInventorySubTab('skus')}
+              >
+                <span>商品 SKU 规格管理与批量配置</span>
+                <span className="kv-segment-badge">{skuPageData.total}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={inventorySubTab === 'create'}
+                className={`kv-segment-btn ${inventorySubTab === 'create' ? 'is-active' : ''}`}
+                onClick={() => setInventorySubTab('create')}
+              >
+                <span>新增卡密 / 成品号 SKU</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={inventorySubTab === 'keys'}
+                className={`kv-segment-btn ${inventorySubTab === 'keys' ? 'is-active' : ''}`}
+                onClick={() => setInventorySubTab('keys')}
+              >
+                <span>卡密库存明细池</span>
+                <span className="kv-segment-badge">{keysData.total}</span>
+              </button>
+            </div>
+
             <button
               type="button"
-              role="tab"
-              aria-selected={inventorySubTab === 'skus'}
-              className={`kv-segment-btn ${inventorySubTab === 'skus' ? 'is-active' : ''}`}
-              onClick={() => setInventorySubTab('skus')}
+              className="kv-btn kv-btn-subtle kv-btn-sm"
+              style={{ maxWidth: '100%' }}
+              onClick={() => {
+                setTab('orders');
+                setOrdersSubTab('email');
+              }}
+              title="点击手动设置管理员通知邮箱（新订单付款成功 & 商品售罄补货共用）"
             >
-              <span>商品 SKU 规格管理与批量配置</span>
-              <span className="kv-segment-badge">{skuPageData.total}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={inventorySubTab === 'create'}
-              className={`kv-segment-btn ${inventorySubTab === 'create' ? 'is-active' : ''}`}
-              onClick={() => setInventorySubTab('create')}
-            >
-              <span>新增卡密商品 SKU</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={inventorySubTab === 'keys'}
-              className={`kv-segment-btn ${inventorySubTab === 'keys' ? 'is-active' : ''}`}
-              onClick={() => setInventorySubTab('keys')}
-            >
-              <span>卡密库存明细池</span>
-              <span className="kv-segment-badge">{keysData.total}</span>
+              <span
+                className={`kv-led ${restockSettings?.enabled ? 'kv-led-ok' : 'kv-led-warn'}`}
+                aria-hidden="true"
+              />
+              <span
+                style={{
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  maxWidth: 280,
+                }}
+              >
+                {restockSettings?.enabled
+                  ? `管理员通知邮箱：${restockSettings.recipientEmail}`
+                  : '管理员通知邮箱：未设置 · 去设置'}
+              </span>
             </button>
           </div>
 
@@ -1365,7 +1846,12 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                           </td>
                           <td className="mono">{p.skuCode}</td>
                           <td>
-                            <div style={{ fontWeight: 500 }}>{p.name}</div>
+                            <div style={{ fontWeight: 500, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <span>{p.name}</span>
+                              {p.productType === 'account' && (
+                                <span className="kv-account-pill">成品号</span>
+                              )}
+                            </div>
                             <div style={{ fontSize: 12, color: 'var(--kv-ink-muted)' }}>{p.category}</div>
                           </td>
                           <td className="kv-num-col">{formatYuan(p.priceCents)}</td>
@@ -1404,7 +1890,7 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                                 setInventorySubTab('keys');
                               }}
                             >
-                              查看卡密
+                              {p.productType === 'account' ? '查看账号' : '查看卡密'}
                             </button>
                           </td>
                         </tr>
@@ -1434,13 +1920,22 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
             </section>
           )}
 
-          {/* SUB-PAGE 2: Create New SKU (with Initial Stock Balance & Optional Manual Keys) */}
-          {inventorySubTab === 'create' && (
+          {/* SUB-PAGE 2: Create New SKU (Card Key or Finished Account) */}
+          {inventorySubTab === 'create' && (() => {
+            const isAccount = newSkuForm.productType === 'account';
+            const enteredCount = newSkuForm.initialKeysText
+              .split(/\r?\n/)
+              .filter((l) => l.trim().length > 0).length;
+            const unitLabel = isAccount ? '个' : '张';
+            const defaultCardNote = '支付宝付款成功后系统实时自动发放卡密。';
+            const defaultAccountNote = '支付宝付款成功后系统实时自动发放成品号账号密码，请妥善保存。';
+
+            return (
             <section className="kv-panel kv-scroll-panel">
               <div className="kv-panel-head">
-                <span className="kv-panel-title">新增卡密商品 SKU 与初始余额配置</span>
+                <span className="kv-panel-title">新增卡密 / 成品号 SKU 与初始库存配置</span>
                 <span className="mono" style={{ fontSize: 12, color: 'var(--kv-ink-muted)' }}>
-                  CREATE SKU &amp; INITIAL BALANCE
+                  {isAccount ? 'CREATE FINISHED ACCOUNT SKU' : 'CREATE CARD-KEY SKU'}
                 </span>
               </div>
               <form
@@ -1456,6 +1951,34 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                   }}
                 >
                   <div className="kv-field">
+                    <label className="kv-label" htmlFor="new-sku-type">
+                      商品类型（卡密 / 成品号）
+                    </label>
+                    <select
+                      id="new-sku-type"
+                      className="kv-select"
+                      value={newSkuForm.productType}
+                      onChange={(e) => {
+                        const nextType = e.target.value as 'card_key' | 'account';
+                        setNewSkuForm((prev) => ({
+                          ...prev,
+                          productType: nextType,
+                          initialStockCount: nextType === 'account' ? '0' : prev.initialStockCount,
+                          deliveryNote:
+                            prev.deliveryNote === defaultCardNote ||
+                            prev.deliveryNote === defaultAccountNote
+                              ? nextType === 'account'
+                                ? defaultAccountNote
+                                : defaultCardNote
+                              : prev.deliveryNote,
+                        }));
+                      }}
+                    >
+                      <option value="card_key">卡密商品（自动发卡密）</option>
+                      <option value="account">成品号商品（自动发账号密码）</option>
+                    </select>
+                  </div>
+                  <div className="kv-field">
                     <label className="kv-label" htmlFor="new-sku-code">
                       SKU 编码（唯一标识）
                     </label>
@@ -1463,7 +1986,7 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                       id="new-sku-code"
                       className="kv-input mono"
                       required
-                      placeholder="例如：PRO-MONTH-30"
+                      placeholder={isAccount ? '例如：GEMINI-ACC-PRO' : '例如：PRO-MONTH-30'}
                       value={newSkuForm.skuCode}
                       onChange={(e) => setNewSkuForm({ ...newSkuForm, skuCode: e.target.value })}
                     />
@@ -1476,7 +1999,7 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                       id="new-sku-name"
                       className="kv-input"
                       required
-                      placeholder="输入卡密商品名称"
+                      placeholder={isAccount ? '输入成品号商品名称' : '输入卡密商品名称'}
                       value={newSkuForm.name}
                       onChange={(e) => setNewSkuForm({ ...newSkuForm, name: e.target.value })}
                     />
@@ -1489,7 +2012,7 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                       id="new-sku-cat"
                       className="kv-input"
                       required
-                      placeholder="例如：软件授权 / 算力服务"
+                      placeholder={isAccount ? '例如：成品账号 / AI 成品号' : '例如：软件授权 / 算力服务'}
                       value={newSkuForm.category}
                       onChange={(e) => setNewSkuForm({ ...newSkuForm, category: e.target.value })}
                     />
@@ -1512,7 +2035,9 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                   </div>
                   <div className="kv-field">
                     <label className="kv-label" htmlFor="new-sku-balance">
-                      初始卡密余额（张，0–5000）
+                      {isAccount
+                        ? '初始成品号余额（个，按下方录入行数自动统计）'
+                        : '初始卡密余额（张，0–5000）'}
                     </label>
                     <input
                       id="new-sku-balance"
@@ -1521,15 +2046,11 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                       min="0"
                       max="5000"
                       required
-                      disabled={newSkuForm.initialKeysText.trim().length > 0}
-                      placeholder="输入初始库存数量，如 20"
+                      disabled={isAccount || enteredCount > 0}
+                      placeholder={isAccount ? '由下方成品号账号密码行数自动计算' : '输入初始库存数量，如 20'}
                       value={
-                        newSkuForm.initialKeysText.trim().length > 0
-                          ? String(
-                              newSkuForm.initialKeysText
-                                .split(/\r?\n/)
-                                .filter((l) => l.trim().length > 0).length
-                            )
+                        isAccount || enteredCount > 0
+                          ? String(enteredCount)
                           : newSkuForm.initialStockCount
                       }
                       onChange={(e) =>
@@ -1539,7 +2060,7 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                   </div>
                   <div className="kv-field">
                     <label className="kv-label" htmlFor="new-sku-max">
-                      单笔限购（张）
+                      单笔限购（{unitLabel}）
                     </label>
                     <input
                       id="new-sku-max"
@@ -1575,7 +2096,11 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                     <input
                       id="new-sku-desc"
                       className="kv-input"
-                      placeholder="简要说明适用范围与有效期"
+                      placeholder={
+                        isAccount
+                          ? '简要说明成品号权益、登录地区与售后质保说明'
+                          : '简要说明适用范围与有效期'
+                      }
                       value={newSkuForm.description}
                       onChange={(e) => setNewSkuForm({ ...newSkuForm, description: e.target.value })}
                     />
@@ -1596,13 +2121,19 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
 
                 <div className="kv-field">
                   <label className="kv-label" htmlFor="new-sku-keys">
-                    自定义初始卡密明细（可选，每行一条；留空则按上方「初始卡密余额」自动生成 AES-256-GCM 加密卡密入池）
+                    {isAccount
+                      ? '成品号账号密码（每行一个成品号，如 账号----密码 或 账号:密码；AES-256-GCM 加密托管，留空则初始库存为 0）'
+                      : '自定义初始卡密明细（可选，每行一条；留空则按上方「初始卡密余额」自动生成 AES-256-GCM 加密卡密入池）'}
                   </label>
                   <textarea
                     id="new-sku-keys"
                     className="kv-textarea mono"
                     rows={4}
-                    placeholder={'可选：直接粘贴现成卡密，每行一条，例如：\nPRO30-8A2F-91BC-0001\nPRO30-8A2F-91BC-0002'}
+                    placeholder={
+                      isAccount
+                        ? '每行输入一个成品号账号密码（支持 账号----密码 / 账号:密码 / 账号 密码 辅助邮箱），例如：\naccount01@example.com----Pass123456\naccount02@example.com----Pass654321'
+                        : '可选：直接粘贴现成卡密，每行一条，例如：\nPRO30-8A2F-91BC-0001\nPRO30-8A2F-91BC-0002'
+                    }
                     value={newSkuForm.initialKeysText}
                     onChange={(e) =>
                       setNewSkuForm({ ...newSkuForm, initialKeysText: e.target.value })
@@ -1620,15 +2151,15 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                   }}
                 >
                   <span style={{ fontSize: 12.5, color: 'var(--kv-ink-secondary)' }}>
-                    {newSkuForm.initialKeysText.trim().length > 0
-                      ? `已检测到 ${
-                          newSkuForm.initialKeysText
-                            .split(/\r?\n/)
-                            .filter((l) => l.trim().length > 0).length
-                        } 条自定义卡密，提交后将以该数量作为商品初始可售余额。`
-                      : Number(newSkuForm.initialStockCount) > 0
-                        ? `提交后将在同一事务内自动生成 ${Math.floor(Number(newSkuForm.initialStockCount))} 条加密卡密写入库存池并实时推送前台余额。`
-                        : '当前初始余额为 0 张，创建后可随时在「Excel 批量上传中心」补货。'}
+                    {isAccount
+                      ? enteredCount > 0
+                        ? `已录入 ${enteredCount} 个成品号账号密码，提交后将加密写入库存池并作为商品初始可售余额。`
+                        : '当前未录入成品号账号密码（初始余额为 0 个），创建后可随时在「Excel 批量上传中心」导入补货。'
+                      : enteredCount > 0
+                        ? `已检测到 ${enteredCount} 条自定义卡密，提交后将以该数量作为商品初始可售余额。`
+                        : Number(newSkuForm.initialStockCount) > 0
+                          ? `提交后将在同一事务内自动生成 ${Math.floor(Number(newSkuForm.initialStockCount))} 条加密卡密写入库存池并实时推送前台余额。`
+                          : '当前初始余额为 0 张，创建后可随时在「Excel 批量上传中心」补货。'}
                   </span>
                   <div style={{ display: 'flex', gap: 10 }}>
                     <button
@@ -1639,13 +2170,18 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                       返回 SKU 列表
                     </button>
                     <button type="submit" className="kv-btn kv-btn-primary" disabled={creatingSku}>
-                      {creatingSku ? '正在事务建档入库...' : '创建 SKU 并写入余额'}
+                      {creatingSku
+                        ? '正在事务建档入库...'
+                        : isAccount
+                          ? '创建成品号 SKU 并入库'
+                          : '创建卡密 SKU 并写入余额'}
                     </button>
                   </div>
                 </div>
               </form>
             </section>
-          )}
+            );
+          })()}
 
           {/* SUB-PAGE 3: Card-Key Pool Table with Fuzzy SKU Search & Server Pagination */}
           {inventorySubTab === 'keys' && (

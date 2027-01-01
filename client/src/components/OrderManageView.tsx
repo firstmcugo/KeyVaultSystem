@@ -7,6 +7,7 @@ import {
   formatTime,
   formatYuan,
   orderStatusLabel,
+  productTypeUnit,
 } from '../utils/format';
 import { submitAlipayPaymentHtml } from '../utils/alipayLauncher';
 import {
@@ -230,18 +231,19 @@ export function OrderManageView({
 
   const exportOrderKeys = (ord: OrderDTO) => {
     if (!ord.deliveredKeys?.length) return;
+    const isAcc = ord.productType === 'account';
     const lines = [
-      `淘淘快递员 自动发卡凭证`,
+      `淘淘快递员 ${isAcc ? '成品号自动发货凭证' : '自动发卡凭证'}`,
       `订单号: ${ord.orderNo}`,
       `支付宝交易号: ${ord.paymentTradeNo ?? ''}`,
       `商品: ${ord.productName} (${ord.skuCode})`,
-      `数量: ${ord.quantity} 张 | 实付: ${formatYuan(ord.totalAmountCents)}`,
+      `数量: ${ord.quantity} ${productTypeUnit(ord.productType)} | 实付: ${formatYuan(ord.totalAmountCents)}`,
       `发货时间: ${formatTime(ord.deliveredAt)}`,
-      `卡密使用地址: ${CARD_KEY_USAGE_URL}`,
+      ...(!isAcc ? [`卡密使用地址: ${CARD_KEY_USAGE_URL}`] : []),
       `----------------------------------------`,
       ...ord.deliveredKeys.map((k, i) => `${i + 1}. ${k.keyCode}`),
     ];
-    downloadTextFile(`${ord.orderNo}-keys.txt`, lines.join('\n'));
+    downloadTextFile(`${ord.orderNo}-${isAcc ? 'accounts' : 'keys'}.txt`, lines.join('\n'));
   };
 
   if (!user) {
@@ -612,7 +614,8 @@ export function OrderManageView({
                       <div>
                         <div className="kv-label">数量 / 实付金额</div>
                         <div className="mono" style={{ fontSize: 15, fontWeight: 600, marginTop: 2 }}>
-                          {ord.quantity} 张 · {formatYuan(ord.totalAmountCents)}
+                          {ord.quantity} {productTypeUnit(ord.productType)} ·{' '}
+                          {formatYuan(ord.totalAmountCents)}
                         </div>
                       </div>
                       <div>
@@ -632,13 +635,17 @@ export function OrderManageView({
                       </div>
                     </div>
 
-                    {isOrderPurchaseCompleted(ord) && <CardKeyUsageBox />}
+                    {ord.productType === 'card_key' && isOrderPurchaseCompleted(ord) && (
+                      <CardKeyUsageBox />
+                    )}
 
                     {ord.deliveredKeys && ord.deliveredKeys.length > 0 && (
                       <div>
                         <div className="kv-key-header">
                           <span className="kv-label">
-                            已发放卡密明文（共 {ord.deliveredKeys.length} 张）
+                            {ord.productType === 'account'
+                              ? `已发放成品号账号密码（共 ${ord.deliveredKeys.length} 个）`
+                              : `已发放卡密明文（共 ${ord.deliveredKeys.length} 张）`}
                           </span>
                           <div style={{ display: 'flex', gap: 6 }}>
                             <button
