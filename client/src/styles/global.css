@@ -2770,3 +2770,204 @@ a {
     max-height: 66dvh;
   }
 }
+
+/* ==========================================================================
+   Tier Pricing, Coupons, Restock Alerts, Guest Banner & Admin Marketing UI
+   ========================================================================== */
+
+.kv-tier-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.kv-tier-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 980px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--kv-accent);
+  background: var(--kv-accent-subtle);
+  border: 1px solid rgba(0, 113, 227, 0.22);
+  white-space: nowrap;
+}
+
+.kv-tier-pill-btn {
+  cursor: pointer;
+  transition: background var(--kv-duration-fast) var(--kv-ease),
+    color var(--kv-duration-fast) var(--kv-ease),
+    border-color var(--kv-duration-fast) var(--kv-ease);
+}
+
+.kv-tier-pill-btn:hover:not(:disabled) {
+  background: var(--kv-accent);
+  border-color: var(--kv-accent);
+  color: #ffffff;
+}
+
+.kv-tier-pill-btn.is-active {
+  background: var(--kv-accent);
+  border-color: var(--kv-accent);
+  color: #ffffff;
+}
+
+.kv-tier-pill-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.kv-tier-box {
+  padding: 9px 12px;
+  border-radius: var(--kv-radius-control);
+  background: var(--kv-surface-subtle);
+  border: 1px solid var(--kv-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.kv-tier-box-title {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--kv-ink-secondary);
+}
+
+.kv-guest-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: var(--kv-radius-control);
+  background: var(--kv-accent-subtle);
+  border: 1px solid rgba(0, 113, 227, 0.18);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--kv-ink-secondary);
+}
+
+.kv-link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--kv-accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.kv-link-btn:hover {
+  text-decoration: underline;
+}
+
+.kv-restock-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kv-coupon-msg {
+  font-size: 12px;
+  line-height: 1.45;
+  margin-top: 4px;
+}
+
+.kv-coupon-msg.is-ok {
+  color: var(--kv-led-ok);
+}
+
+.kv-coupon-msg.is-error {
+  color: var(--kv-led-off);
+}
+
+.kv-discount-breakdown {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--kv-led-ok);
+}
+
+.kv-discount-breakdown > span:first-child {
+  color: var(--kv-ink-muted);
+  text-decoration: line-through;
+}
+
+.kv-admin-card {
+  padding: 16px 18px;
+  border-radius: var(--kv-radius-card);
+  border: 1px solid var(--kv-border-subtle);
+  background: var(--kv-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.kv-admin-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--kv-ink);
+}
+
+.kv-checkbox-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--kv-ink);
+  cursor: pointer;
+}
+
+.kv-checkbox-row input[type='checkbox'] {
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+
+.kv-tier-editor {
+  padding: 12px 14px;
+  border-radius: var(--kv-radius-control);
+  border: 1px solid var(--kv-border-subtle);
+  background: var(--kv-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kv-tier-editor-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.kv-tier-editor-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kv-tier-editor-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 680px) {
+  .kv-admin-card {
+    padding: 12px 14px;
+  }
+
+  .kv-form-grid-2 {
+    grid-template-columns: 1fr;
+  }
+}

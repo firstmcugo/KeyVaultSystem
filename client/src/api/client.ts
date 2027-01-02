@@ -8,16 +8,23 @@ import type {
   AuthUser,
   CacheDefenseMetrics,
   CardKeyAdminDTO,
+  CouponAdminDTO,
+  CouponDiscountType,
+  DeliveredKeyItem,
   EmailRuntimeStatusDTO,
   EmailVerificationPurpose,
   ExcelImportReport,
   OrderDTO,
   OrderEmailNotificationDTO,
+  OrderPricingPreviewDTO,
   OrderRefundDTO,
   ProductDTO,
   ProductStatus,
+  RestockSubscriptionAdminDTO,
   SendEmailCodeResponseDTO,
+  SiteConfigDTO,
   StockoutNotificationRecordDTO,
+  TierPricingRule,
 } from '../../../shared/types';
 
 export class ApiError extends Error {
@@ -70,6 +77,17 @@ export const api = {
       summary: { totalAvailableKeys: number; activeSkuCount: number; inStockSkuCount: number };
       serverTime: string;
     }>('/api/products'),
+
+  getSiteConfig: () => request<{ config: SiteConfigDTO }>('/api/site-config'),
+
+  subscribeProductRestock: (productId: number, email: string) =>
+    request<{ ok: true; alreadySubscribed: boolean; message: string }>(
+      `/api/products/${productId}/restock-notify`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ email }),
+      }
+    ),
 
   // Alipay Web / Mobile WAP Pay (alipay.trade.page.pay / alipay.trade.wap.pay / query / return verify)
   getAlipayStatus: () => request<AlipayRuntimeStatusDTO>('/api/alipay/status'),
@@ -136,13 +154,36 @@ export const api = {
 
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
 
+  resetPassword: (body: { email: string; emailCode: string; newPassword: string }) =>
+    request<{ user: AuthUser; message: string }>('/api/auth/password/reset', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  changePassword: (body: { currentPassword: string; newPassword: string }) =>
+    request<{ ok: boolean; message: string }>('/api/auth/password/change', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
   // Orders & Auto-Delivery
+  previewOrderPricing: (body: {
+    productId: number;
+    quantity: number;
+    couponCode?: string;
+  }) =>
+    request<{ pricing: OrderPricingPreviewDTO }>('/api/orders/pricing-preview', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
   createOrder: (
     body: {
       productId: number;
       quantity: number;
       contactEmail: string;
-      querySecret: string;
+      querySecret?: string;
+      couponCode?: string;
       paymentChannel: 'alipay';
     },
     idempotencyKey: string
@@ -198,12 +239,16 @@ export const api = {
   getAdminOrders: (params: {
     status?: string;
     search?: string;
+    startDate?: string;
+    endDate?: string;
     page?: number;
     pageSize?: number;
   }) => {
     const qs = new URLSearchParams();
     if (params.status) qs.set('status', params.status);
     if (params.search) qs.set('search', params.search);
+    if (params.startDate) qs.set('startDate', params.startDate);
+    if (params.endDate) qs.set('endDate', params.endDate);
     if (params.page !== undefined) qs.set('page', String(params.page));
     if (params.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
     return request<{
@@ -217,10 +262,14 @@ export const api = {
         userId: number | null;
         buyerUsername: string;
         contactEmail: string;
+        productId?: number;
         skuCode: string;
         productName: string;
         unitPriceCents: number;
         quantity: number;
+        originalAmountCents: number;
+        discountCents: number;
+        couponCode: string | null;
         totalAmountCents: number;
         refundedAmountCents: number;
         status: string;
@@ -235,6 +284,77 @@ export const api = {
       }>;
     }>(`/api/admin/orders?${qs.toString()}`);
   },
+
+  getAdminOrdersExportUrl: (params: {
+    status?: string;
+    search?: string;
+    startDate?: string;
+    endDate?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.status && params.status !== 'all') qs.set('status', params.status);
+    if (params.search?.trim()) qs.set('search', params.search.trim());
+    if (params.startDate?.trim()) qs.set('startDate', params.startDate.trim());
+    if (params.endDate?.trim()) qs.set('endDate', params.endDate.trim());
+    const query = qs.toString();
+    return query ? `/api/admin/orders/export?${query}` : '/api/admin/orders/export';
+  },
+
+  adminReissueOrderKeys: (
+    orderNo: string,
+    body: { quantity: number; reason: string; resendEmail?: boolean }
+  ) =>
+    request<{
+      order: OrderDTO;
+      reissuedKeys: DeliveredKeyItem[];
+      emailNotification: OrderEmailNotificationDTO | null;
+      message: string;
+    }>(`/api/admin/orders/${encodeURIComponent(orderNo)}/reissue`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  getAdminSiteConfig: () => request<{ config: SiteConfigDTO }>('/api/admin/site-config'),
+
+  updateAdminSiteConfig: (
+    body: Partial<Omit<SiteConfigDTO, 'updatedBy' | 'updatedAt'>>
+  ) =>
+    request<{ config: SiteConfigDTO; message: string }>('/api/admin/site-config', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  getAdminCoupons: () => request<{ coupons: CouponAdminDTO[] }>('/api/admin/coupons'),
+
+  createAdminCoupon: (body: {
+    code: string;
+    name: string;
+    discountType: CouponDiscountType;
+    discountValue: number;
+    minOrderCents?: number;
+    maxUses?: number;
+    productId?: number | null;
+    status?: 'active' | 'inactive';
+    expiresAt?: string | null;
+  }) =>
+    request<{ coupon: CouponAdminDTO }>('/api/admin/coupons', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  toggleAdminCouponStatus: (id: number, status: 'active' | 'inactive') =>
+    request<{ coupon: CouponAdminDTO }>(`/api/admin/coupons/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+
+  deleteAdminCoupon: (id: number) =>
+    request<{ deletedCode: string }>(`/api/admin/coupons/${id}`, {
+      method: 'DELETE',
+    }),
+
+  getAdminRestockSubscriptions: () =>
+    request<{ subscriptions: RestockSubscriptionAdminDTO[] }>('/api/admin/restock-subscriptions'),
 
   getAdminEmailStatus: () => request<EmailRuntimeStatusDTO>('/api/admin/email/status'),
 
@@ -367,6 +487,7 @@ export const api = {
     maxPerOrder: number;
     status: ProductStatus;
     productType?: 'card_key' | 'account';
+    tierPricing?: TierPricingRule[];
     initialStockCount?: number;
     initialKeys?: string[];
   }) =>
@@ -390,6 +511,7 @@ export const api = {
       maxPerOrder: number;
       status: ProductStatus;
       productType: 'card_key' | 'account';
+      tierPricing: TierPricingRule[];
       appendKeys: string[];
     }>
   ) =>

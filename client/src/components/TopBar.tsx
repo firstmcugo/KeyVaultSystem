@@ -8,6 +8,7 @@ interface TopBarProps {
   onNavigate: (route: ActiveRoute) => void;
   user: AuthUser | null;
   onOpenAuth: () => void;
+  onOpenChangePassword?: () => void;
   onLogout: () => void;
 }
 
@@ -16,6 +17,7 @@ export function TopBar({
   onNavigate,
   user,
   onOpenAuth,
+  onOpenChangePassword,
   onLogout,
 }: TopBarProps) {
   const isAdmin = user?.role === 'admin';
@@ -86,6 +88,16 @@ export function TopBar({
               <span className="mono kv-topbar-username" title={displayAccountLabel}>
                 {displayAccountLabel}
               </span>
+              {onOpenChangePassword && (
+                <button
+                  type="button"
+                  className="kv-btn kv-btn-subtle kv-btn-sm"
+                  onClick={onOpenChangePassword}
+                  title="修改登录密码"
+                >
+                  改密
+                </button>
+              )}
               <button
                 type="button"
                 className="kv-btn kv-btn-subtle kv-btn-sm"

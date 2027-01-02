@@ -7,7 +7,7 @@ interface AuthModalProps {
   onSuccess: (user: AuthUser) => void;
 }
 
-type AuthMode = 'login' | 'register';
+type AuthMode = 'login' | 'register' | 'reset';
 type LoginMethod = 'password' | 'email_code';
 
 const BASIC_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -28,6 +28,7 @@ export function AuthModal({ onClose, onSuccess }: AuthModalProps) {
   const [cooldowns, setCooldowns] = useState<Record<EmailVerificationPurpose, number>>({
     login: 0,
     register: 0,
+    reset_password: 0,
   });
 
   const codeInputRef = useRef<HTMLInputElement | null>(null);
@@ -40,24 +41,31 @@ export function AuthModal({ onClose, onSuccess }: AuthModalProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
+  const hasActiveCooldown =
+    cooldowns.login > 0 || cooldowns.register > 0 || cooldowns.reset_password > 0;
+
   useEffect(() => {
-    if (cooldowns.login <= 0 && cooldowns.register <= 0) return;
+    if (!hasActiveCooldown) return;
     const timer = window.setInterval(() => {
       setCooldowns((prev) => ({
         login: prev.login > 0 ? prev.login - 1 : 0,
         register: prev.register > 0 ? prev.register - 1 : 0,
+        reset_password: prev.reset_password > 0 ? prev.reset_password - 1 : 0,
       }));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [cooldowns.login > 0, cooldowns.register > 0]);
+  }, [hasActiveCooldown]);
 
-  const activePurpose: EmailVerificationPurpose = mode === 'register' ? 'register' : 'login';
+  const activePurpose: EmailVerificationPurpose =
+    mode === 'register' ? 'register' : mode === 'reset' ? 'reset_password' : 'login';
   const activeCooldown = cooldowns[activePurpose];
-  const needsEmailCode = mode === 'register' || loginMethod === 'email_code';
+  const needsEmailCode =
+    mode === 'register' || mode === 'reset' || loginMethod === 'email_code';
 
   const switchMode = (nextMode: AuthMode) => {
     setMode(nextMode);
     setEmailCode('');
+    setPassword('');
     setErrorMsg(null);
     setNoticeMsg(null);
   };
@@ -126,12 +134,18 @@ export function AuthModal({ onClose, onSuccess }: AuthModalProps) {
               emailCode: emailCode.trim(),
               password,
             })
-          : loginMethod === 'email_code'
-            ? await api.loginWithEmailCode({
+          : mode === 'reset'
+            ? await api.resetPassword({
                 email,
                 emailCode: emailCode.trim(),
+                newPassword: password,
               })
-            : await api.login({ username, password });
+            : loginMethod === 'email_code'
+              ? await api.loginWithEmailCode({
+                  email,
+                  emailCode: emailCode.trim(),
+                })
+              : await api.login({ username, password });
       onSuccess(res.user);
     } catch (err) {
       setErrorMsg(err instanceof ApiError ? err.message : '操作失败，请重试');
@@ -139,6 +153,9 @@ export function AuthModal({ onClose, onSuccess }: AuthModalProps) {
       setSubmitting(false);
     }
   };
+
+  const modalTitle =
+    mode === 'login' ? '账号登录' : mode === 'register' ? '注册买家账号' : '邮箱找回 / 重置密码';
 
   return (
     <div
@@ -152,7 +169,7 @@ export function AuthModal({ onClose, onSuccess }: AuthModalProps) {
     >
       <div className="kv-modal">
         <div className="kv-panel-head">
-          <span className="kv-panel-title">{mode === 'login' ? '账号登录' : '注册买家账号'}</span>
+          <span className="kv-panel-title">{modalTitle}</span>
           <button type="button" className="kv-btn kv-btn-subtle kv-btn-sm" onClick={onClose}>
             关闭
           </button>
@@ -192,6 +209,12 @@ export function AuthModal({ onClose, onSuccess }: AuthModalProps) {
             </div>
           )}
 
+          {mode === 'reset' && (
+            <div className="kv-auth-hint">
+              输入注册时绑定的买家邮箱，获取 6 位验证码后即可设置新密码并自动登录。
+            </div>
+          )}
+
           {mode === 'login' && loginMethod === 'email_code' && (
             <div className="kv-auth-hint">
               使用已注册买家邮箱获取 6 位验证码即可安全登录；管理员账号请使用「密码登录」。
@@ -209,7 +232,7 @@ export function AuthModal({ onClose, onSuccess }: AuthModalProps) {
             </div>
           )}
 
-          {(mode === 'register' || loginMethod === 'password') && (
+          {(mode === 'register' || (mode === 'login' && loginMethod === 'password')) && (
             <div className="kv-field">
               <label className="kv-label" htmlFor="auth-username">
                 {mode === 'login' ? '账号或邮箱' : '用户名（3–32 位字母数字下划线）'}
@@ -230,7 +253,7 @@ export function AuthModal({ onClose, onSuccess }: AuthModalProps) {
             <>
               <div className="kv-field">
                 <label className="kv-label" htmlFor="auth-email">
-                  邮箱地址
+                  {mode === 'reset' ? '已注册的绑定邮箱' : '邮箱地址'}
                 </label>
                 <input
                   id="auth-email"
@@ -280,21 +303,46 @@ export function AuthModal({ onClose, onSuccess }: AuthModalProps) {
             </>
           )}
 
-          {(mode === 'register' || loginMethod === 'password') && (
+          {(mode === 'register' ||
+            mode === 'reset' ||
+            (mode === 'login' && loginMethod === 'password')) && (
             <div className="kv-field">
-              <label className="kv-label" htmlFor="auth-password">
-                {mode === 'login' ? '密码' : '密码（至少 8 位）'}
-              </label>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <label className="kv-label" htmlFor="auth-password">
+                  {mode === 'login'
+                    ? '密码'
+                    : mode === 'reset'
+                      ? '设置新密码（至少 8 位）'
+                      : '密码（至少 8 位）'}
+                </label>
+                {mode === 'login' && loginMethod === 'password' && (
+                  <button
+                    type="button"
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: 'var(--kv-accent)',
+                      cursor: 'pointer',
+                      padding: 0,
+                      fontSize: 12,
+                      fontWeight: 500,
+                    }}
+                    onClick={() => switchMode('reset')}
+                  >
+                    忘记密码？
+                  </button>
+                )}
+              </div>
               <input
                 id="auth-password"
                 className="kv-input"
                 type="password"
                 required
-                minLength={mode === 'register' ? 8 : 1}
+                minLength={mode === 'login' ? 1 : 8}
                 autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="请输入密码"
+                placeholder={mode === 'reset' ? '请输入新登录密码（至少 8 位）' : '请输入密码'}
               />
             </div>
           )}
@@ -308,9 +356,11 @@ export function AuthModal({ onClose, onSuccess }: AuthModalProps) {
               ? '正在验证身份...'
               : mode === 'register'
                 ? '验证邮箱并创建账号'
-                : loginMethod === 'email_code'
-                  ? '验证码登录'
-                  : '登录'}
+                : mode === 'reset'
+                  ? '重置密码并登录'
+                  : loginMethod === 'email_code'
+                    ? '验证码登录'
+                    : '登录'}
           </button>
 
           <div
@@ -321,7 +371,13 @@ export function AuthModal({ onClose, onSuccess }: AuthModalProps) {
               color: 'var(--kv-ink-secondary)',
             }}
           >
-            <span>{mode === 'login' ? '还没有买家账号？' : '已有账号？'}</span>
+            <span>
+              {mode === 'login'
+                ? '还没有买家账号？'
+                : mode === 'reset'
+                  ? '想起密码了？'
+                  : '已有账号？'}
+            </span>
             <button
               type="button"
               style={{

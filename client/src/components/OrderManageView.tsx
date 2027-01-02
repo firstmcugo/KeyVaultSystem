@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AlipayPayLaunchDTO, AuthUser, OrderDTO } from '../../../shared/types';
 import { api, ApiError } from '../api/client';
+import { useSiteConfig } from '../context/SiteConfigContext';
 import {
   downloadTextFile,
   emailNotificationStatusLabel,
@@ -49,6 +50,7 @@ export function OrderManageView({
   onGoStore,
   onRefreshCatalog,
 }: OrderManageViewProps) {
+  const { config: siteConfig } = useSiteConfig();
   const [orders, setOrders] = useState<OrderDTO[]>([]);
   const [loading, setLoading] = useState(false);
   const [banner, setBanner] = useState<{ type: 'ok' | 'error' | 'warn'; text: string } | null>(
@@ -326,7 +328,7 @@ export function OrderManageView({
       `商品: ${ord.productName} (${ord.skuCode})`,
       `数量: ${ord.quantity} ${productTypeUnit(ord.productType)} | 实付: ${formatYuan(ord.totalAmountCents)}`,
       `发货时间: ${formatTime(ord.deliveredAt)}`,
-      ...(!isAcc ? [`卡密使用地址: ${CARD_KEY_USAGE_URL}`] : []),
+      ...(!isAcc ? [`卡密使用地址: ${siteConfig.cardKeyUsageUrl || CARD_KEY_USAGE_URL}`] : []),
       `----------------------------------------`,
       ...ord.deliveredKeys.map((k, i) => `${i + 1}. ${k.keyCode}`),
     ];

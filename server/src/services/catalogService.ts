@@ -3,7 +3,11 @@ import type { ProductDTO, StockUpdateEvent } from '../../../shared/types.js';
 import { pool } from '../db/pool.js';
 import { cacheGuard } from '../cache/cacheGuard.js';
 import { sseHub } from '../realtime/sseHub.js';
-import { resolveStockoutAlertsForProducts } from './emailService.js';
+import {
+  resolveStockoutAlertsForProducts,
+  sendBuyerRestockBackInStockEmails,
+} from './emailService.js';
+import { ensureMarketingSchema, parseTierPricingJson } from './marketingService.js';
 
 let productTypeSchemaEnsured = false;
 
@@ -62,6 +66,7 @@ function mapProductRow(row: RowDataPacket): ProductDTO {
     maxPerOrder: Number(row.max_per_order),
     status: row.status === 'inactive' ? 'inactive' : 'active',
     productType: row.product_type === 'account' ? 'account' : 'card_key',
+    tierPricing: parseTierPricingJson(row.tier_pricing_json),
     updatedAt: new Date(row.updated_at).toISOString(),
   };
 }
@@ -95,6 +100,7 @@ export async function warmUpBloomFilter(): Promise<{ products: number; orders: n
  */
 export async function getActiveCatalog(): Promise<ProductDTO[]> {
   await ensureProductTypeSchema();
+  await ensureMarketingSchema();
   return cacheGuard.getWithLogicalExpire<ProductDTO[]>({
     cacheKey: CACHE_KEY_ACTIVE_CATALOG,
     logicalTtlSeconds: 20,
@@ -103,7 +109,7 @@ export async function getActiveCatalog(): Promise<ProductDTO[]> {
       const [rows] = await pool.query<RowDataPacket[]>(
         `SELECT id, sku_code, name, category, description, delivery_note,
                 price_cents, currency, stock_count, sold_count, max_per_order, status,
-                product_type, updated_at
+                product_type, tier_pricing_json, updated_at
          FROM products
          WHERE status = 'active'
          ORDER BY (stock_count > 0) DESC, id ASC`
@@ -118,6 +124,7 @@ export async function getActiveCatalog(): Promise<ProductDTO[]> {
  */
 export async function getProductByIdOrSku(idOrSku: string): Promise<ProductDTO | null> {
   await ensureProductTypeSchema();
+  await ensureMarketingSchema();
   const trimmed = idOrSku.trim();
   if (/^\d+$/.test(trimmed)) {
     const id = Number(trimmed);
@@ -129,7 +136,7 @@ export async function getProductByIdOrSku(idOrSku: string): Promise<ProductDTO |
         const [rows] = await pool.query<RowDataPacket[]>(
           `SELECT id, sku_code, name, category, description, delivery_note,
                   price_cents, currency, stock_count, sold_count, max_per_order, status,
-                  product_type, updated_at
+                  product_type, tier_pricing_json, updated_at
            FROM products
            WHERE id = ? AND status = 'active'
            LIMIT 1`,
@@ -152,7 +159,7 @@ export async function getProductByIdOrSku(idOrSku: string): Promise<ProductDTO |
       const [rows] = await pool.query<RowDataPacket[]>(
         `SELECT id, sku_code, name, category, description, delivery_note,
                 price_cents, currency, stock_count, sold_count, max_per_order, status,
-                product_type, updated_at
+                product_type, tier_pricing_json, updated_at
          FROM products
          WHERE sku_code = ? AND status = 'active'
          LIMIT 1`,
@@ -217,6 +224,9 @@ export async function refreshStockAndBroadcast(
     .map((p) => p.id);
   if (restockedProductIds.length > 0) {
     await resolveStockoutAlertsForProducts(restockedProductIds);
+    void sendBuyerRestockBackInStockEmails(restockedProductIds).catch((err) => {
+      console.warn('[RestockNotify] Async buyer alert error:', err);
+    });
   }
 
   await sseHub.broadcastStockUpdate(event);

@@ -1,6 +1,5 @@
 import { useState } from 'react';
-
-const TELEGRAM_SUPPORT_URL = 'https://t.me/+nY9yTVnUnt03NDZl';
+import { useSiteConfig } from '../context/SiteConfigContext';
 
 interface StockTickerBarProps {
   totalAvailableKeys: number;
@@ -15,12 +14,16 @@ export function StockTickerBar({
   activeSkuCount,
   flashTick,
 }: StockTickerBarProps) {
+  const { config } = useSiteConfig();
   const [supportOpen, setSupportOpen] = useState(false);
   const [copied, setCopied] = useState(false);
 
+  const supportUrl = config.supportUrl;
+  const supportLabel = config.supportLabel;
+
   const handleCopyLink = async () => {
     try {
-      await navigator.clipboard.writeText(TELEGRAM_SUPPORT_URL);
+      await navigator.clipboard.writeText(supportUrl);
       setCopied(true);
       setTimeout(() => setCopied(false), 1600);
     } catch {
@@ -67,7 +70,7 @@ export function StockTickerBar({
             <span>在线售后</span>
           </div>
           <div className="kv-support-cell-row">
-            <span className="kv-support-title">Telegram 客服群组</span>
+            <span className="kv-support-title">{supportLabel}</span>
             <span className="kv-support-cta">点击查看链接 →</span>
           </div>
         </button>
@@ -78,7 +81,7 @@ export function StockTickerBar({
           className="kv-modal-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="Telegram 客服群组"
+          aria-label={supportLabel}
           onClick={(e) => {
             if (e.target === e.currentTarget) setSupportOpen(false);
           }}
@@ -87,7 +90,7 @@ export function StockTickerBar({
             <div className="kv-panel-head">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span className="kv-led kv-led-accent" aria-hidden="true" />
-                <span className="kv-panel-title">Telegram 官方客服群组</span>
+                <span className="kv-panel-title">{supportLabel}</span>
               </div>
               <button
                 type="button"
@@ -103,17 +106,17 @@ export function StockTickerBar({
               style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
             >
               <p style={{ fontSize: 13.5, color: 'var(--kv-ink-secondary)', lineHeight: 1.6 }}>
-                如遇下单、补货或售后问题，请加入 Telegram 客服群组联系处理：
+                如遇下单、补货或售后问题，请通过以下官方售后通道联系处理：
               </p>
 
               <div className="kv-support-link-box">
                 <a
-                  href={TELEGRAM_SUPPORT_URL}
+                  href={supportUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="mono kv-support-link"
                 >
-                  {TELEGRAM_SUPPORT_URL}
+                  {supportUrl}
                 </a>
               </div>
 
@@ -124,16 +127,16 @@ export function StockTickerBar({
                   style={{ flex: 1 }}
                   onClick={() => void handleCopyLink()}
                 >
-                  {copied ? '已复制链接' : '复制群组链接'}
+                  {copied ? '已复制链接' : '复制售后链接'}
                 </button>
                 <a
-                  href={TELEGRAM_SUPPORT_URL}
+                  href={supportUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="kv-btn kv-btn-primary"
                   style={{ flex: 1, textDecoration: 'none' }}
                 >
-                  前往 Telegram 群组
+                  前往联系售后
                 </a>
               </div>
             </div>

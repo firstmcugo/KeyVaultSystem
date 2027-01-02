@@ -6,6 +6,8 @@ import { sseHub } from './realtime/sseHub.js';
 import { checkDbHealth, pool } from './db/pool.js';
 import { ensureEmailVerificationCodesTable } from './services/authService.js';
 import { ensureProductTypeSchema, warmUpBloomFilter } from './services/catalogService.js';
+import { ensureSiteSettingsTable } from './services/siteSettingsService.js';
+import { ensureMarketingSchema } from './services/marketingService.js';
 import {
   ensureAdminOrderNotificationsTable,
   ensureEmailNotificationsTable,
@@ -29,6 +31,8 @@ async function bootstrap() {
       await ensureAdminOrderNotificationsTable();
       await ensureEmailVerificationCodesTable();
       await ensureProductTypeSchema();
+      await ensureSiteSettingsTable();
+      await ensureMarketingSchema();
       const warmed = await warmUpBloomFilter();
       console.log(
         `[Boot] MySQL connected (${dbHealth.latencyMs}ms). Bloom Filter warmed: ${warmed.products} products, ${warmed.orders} orders.`

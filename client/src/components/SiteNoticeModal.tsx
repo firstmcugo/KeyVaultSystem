@@ -1,19 +1,17 @@
 import { useEffect } from 'react';
+import { useSiteConfig } from '../context/SiteConfigContext';
 
 interface SiteNoticeModalProps {
   open: boolean;
   onClose: () => void;
 }
 
-const NOTICE_ITEMS = [
-  '本站售卖卡密或成品号，一旦售出概不退款，卡密认证失败可重复使用。',
-  '购买成功后订单显示卡密和认证网址，进入认证网址查看认证步骤。',
-  '有售后需求点击主页售后按钮。',
-] as const;
-
 export function SiteNoticeModal({ open, onClose }: SiteNoticeModalProps) {
+  const { config } = useSiteConfig();
+  const visible = open && config.siteNoticeEnabled && config.siteNoticeItems.length > 0;
+
   useEffect(() => {
-    if (!open) return;
+    if (!visible) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -29,9 +27,9 @@ export function SiteNoticeModal({ open, onClose }: SiteNoticeModalProps) {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, onClose]);
+  }, [visible, onClose]);
 
-  if (!open) return null;
+  if (!visible) return null;
 
   return (
     <div
@@ -48,7 +46,7 @@ export function SiteNoticeModal({ open, onClose }: SiteNoticeModalProps) {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span className="kv-led kv-led-accent" aria-hidden="true" />
             <span id="kv-site-notice-title" className="kv-panel-title">
-              购前须知与售后说明
+              {config.siteNoticeTitle}
             </span>
           </div>
           <button
@@ -63,7 +61,7 @@ export function SiteNoticeModal({ open, onClose }: SiteNoticeModalProps) {
 
         <div className="kv-panel-body kv-notice-body">
           <ol className="kv-notice-list">
-            {NOTICE_ITEMS.map((text, idx) => (
+            {config.siteNoticeItems.map((text, idx) => (
               <li key={idx} className="kv-notice-item">
                 <span className="kv-notice-index mono" aria-hidden="true">
                   {idx + 1}

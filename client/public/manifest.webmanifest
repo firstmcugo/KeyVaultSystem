@@ -1,0 +1,24 @@
+{
+  "name": "淘淘快递员 · 24小时自动发卡平台",
+  "short_name": "淘淘快递员",
+  "description": "实时库存透明、支付宝安全收款、支付完成即刻自动发货与邮件留存的数字卡密与成品号交易平台。",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F5F5F7",
+  "theme_color": "#F5F5F7",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "/logo.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

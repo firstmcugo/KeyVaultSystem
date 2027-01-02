@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { AuthUser, OrderDTO } from '../../../shared/types';
 import { api, ApiError } from '../api/client';
+import { useSiteConfig } from '../context/SiteConfigContext';
 import {
   downloadTextFile,
   emailNotificationStatusLabel,
@@ -21,6 +22,7 @@ interface OrderLookupViewProps {
 }
 
 export function OrderLookupView({ user }: OrderLookupViewProps) {
+  const { config: siteConfig } = useSiteConfig();
   const [identifier, setIdentifier] = useState('');
   const [querySecret, setQuerySecret] = useState('');
   const [loading, setLoading] = useState(false);
@@ -300,7 +302,7 @@ export function OrderLookupView({ user }: OrderLookupViewProps) {
                                   `商品: ${foundOrder.productName} (${foundOrder.skuCode})`,
                                   `数量: ${foundOrder.quantity} ${productTypeUnit(foundOrder.productType)} | 实付: ${formatYuan(foundOrder.totalAmountCents)}`,
                                   `发货时间: ${formatTime(foundOrder.deliveredAt)}`,
-                                  ...(!isAcc ? [`卡密使用地址: ${CARD_KEY_USAGE_URL}`] : []),
+                                  ...(!isAcc ? [`卡密使用地址: ${siteConfig.cardKeyUsageUrl || CARD_KEY_USAGE_URL}`] : []),
                                   `----------------------------------------`,
                                   ...foundOrder.deliveredKeys!.map((k, i) => `${i + 1}. ${k.keyCode}`),
                                 ];

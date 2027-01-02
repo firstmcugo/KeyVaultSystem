@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useSiteConfig } from '../context/SiteConfigContext';
 
 export const SHEERID_GUIDE_VIDEO_SRC = '/videos/student-sheerid-guide.mp4';
 
@@ -9,8 +10,10 @@ interface SheerIdVideoModalProps {
 }
 
 export function SheerIdVideoModal({ open, onClose }: SheerIdVideoModalProps) {
+  const { config } = useSiteConfig();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [loadError, setLoadError] = useState(false);
+  const videoSrc = config.sheerIdVideoUrl || SHEERID_GUIDE_VIDEO_SRC;
 
   useEffect(() => {
     if (!open) return;
@@ -71,7 +74,7 @@ export function SheerIdVideoModal({ open, onClose }: SheerIdVideoModalProps) {
             <video
               ref={videoRef}
               className="kv-video-player"
-              src={SHEERID_GUIDE_VIDEO_SRC}
+              src={videoSrc}
               controls
               autoPlay
               playsInline

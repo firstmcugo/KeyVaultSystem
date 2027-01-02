@@ -18,6 +18,7 @@ export function ProductSpecRow({
   const isLowStock = product.stockCount > 0 && product.stockCount <= 5;
   const isAccount = product.productType === 'account';
   const unitLabel = productTypeUnit(product.productType);
+  const tierRules = product.tierPricing ?? [];
 
   const statusTone = isSoldOut ? 'is-off' : isLowStock ? 'is-warn' : 'is-ok';
   const ledClass = isSoldOut ? 'kv-led-off' : isLowStock ? 'kv-led-warn' : 'kv-led-ok';
@@ -48,6 +49,15 @@ export function ProductSpecRow({
         </div>
         <div className="kv-spec-name">{product.name}</div>
         <div className="kv-spec-desc">{product.description}</div>
+        {tierRules.length > 0 && (
+          <div className="kv-tier-pill-row" aria-label="多件阶梯优惠">
+            {tierRules.slice(0, 3).map((r) => (
+              <span key={r.minQty} className="kv-tier-pill mono">
+                满 {r.minQty} {unitLabel} {(r.discountPercent / 10).toFixed(r.discountPercent % 10 === 0 ? 0 : 1)} 折
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="kv-spec-price-col">

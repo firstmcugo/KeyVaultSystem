@@ -6,11 +6,15 @@ import type {
   AuthUser,
   CardKeyAdminDTO,
   CardKeyStatus,
+  DeliveredKeyItem,
   ExcelImportReport,
   ExcelRowIssue,
+  OrderDTO,
+  OrderEmailNotificationDTO,
   ProductDTO,
   ProductStatus,
   ProductType,
+  TierPricingRule,
 } from '../../../shared/types.js';
 import { pool, withTransaction } from '../db/pool.js';
 import { cacheGuard } from '../cache/cacheGuard.js';
@@ -33,9 +37,18 @@ import {
 } from './catalogService.js';
 import { recordAuditLog } from './authService.js';
 import {
+  dispatchOrderEmail,
+  fetchOrderEmailNotification,
   fetchOrderEmailNotificationMap,
   scheduleProductStockoutEmailIfSoldOut,
 } from './emailService.js';
+import { fetchDeliveredKeys, mapOrderRow } from './orderService.js';
+import {
+  ensureMarketingSchema,
+  MarketingError,
+  normalizeTierPricingRules,
+  parseTierPricingJson,
+} from './marketingService.js';
 
 function normalizeProductType(raw: unknown): 'card_key' | 'account' {
   return raw === 'account' ? 'account' : 'card_key';
@@ -118,11 +131,14 @@ export async function getAdminOverview() {
 export async function listAdminOrders(params: {
   status?: string;
   search?: string;
+  startDate?: string;
+  endDate?: string;
   page?: number;
   pageSize?: number;
   limit?: number;
   offset?: number;
 }) {
+  await ensureMarketingSchema();
   const conditions: string[] = [];
   const values: unknown[] = [];
 
@@ -136,6 +152,14 @@ export async function listAdminOrders(params: {
       '(o.order_no LIKE ? OR o.contact_email LIKE ? OR o.buyer_username_snapshot LIKE ? OR o.sku_code_snapshot LIKE ? OR o.product_name_snapshot LIKE ?)'
     );
     values.push(q, q, q, q, q);
+  }
+  if (params.startDate && /^\d{4}-\d{2}-\d{2}$/.test(params.startDate.trim())) {
+    conditions.push('o.created_at >= ?');
+    values.push(`${params.startDate.trim()} 00:00:00`);
+  }
+  if (params.endDate && /^\d{4}-\d{2}-\d{2}$/.test(params.endDate.trim())) {
+    conditions.push('o.created_at <= ?');
+    values.push(`${params.endDate.trim()} 23:59:59`);
   }
 
   const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -188,6 +212,12 @@ export async function listAdminOrders(params: {
         productName: String(r.product_name_snapshot),
         unitPriceCents: Number(r.unit_price_cents),
         quantity: Number(r.quantity),
+        originalAmountCents:
+          r.original_amount_cents !== null && r.original_amount_cents !== undefined
+            ? Number(r.original_amount_cents)
+            : Number(r.unit_price_cents) * Number(r.quantity),
+        discountCents: Number(r.discount_cents ?? 0),
+        couponCode: r.coupon_code ? String(r.coupon_code) : null,
         totalAmountCents: Number(r.total_amount_cents),
         refundedAmountCents: Number(r.refunded_amount_cents ?? 0),
         status: String(r.status),
@@ -242,6 +272,8 @@ export async function listAdminProducts(params?: {
   pageSize: number;
   totalPages: number;
 }> {
+  await ensureProductTypeSchema();
+  await ensureMarketingSchema();
   const conditions: string[] = [];
   const vals: unknown[] = [];
 
@@ -304,6 +336,7 @@ export async function listAdminProducts(params?: {
       maxPerOrder: Number(r.max_per_order),
       status: r.status === 'inactive' ? 'inactive' : 'active',
       productType: normalizeProductType(r.product_type),
+      tierPricing: parseTierPricingJson(r.tier_pricing_json),
       updatedAt: new Date(r.updated_at).toISOString(),
       lockedCount: Number(r.locked_count),
       voidCount: Number(r.void_count),
@@ -328,6 +361,7 @@ export async function createProduct(
     maxPerOrder: number;
     status: ProductStatus;
     productType?: 'card_key' | 'account';
+    tierPricing?: TierPricingRule[];
     initialStockCount?: number;
     initialKeys?: string[];
   },
@@ -335,6 +369,16 @@ export async function createProduct(
   ip: string
 ): Promise<ProductDTO & { generatedKeyCount: number; batchNo: string | null }> {
   await ensureProductTypeSchema();
+  await ensureMarketingSchema();
+  let normalizedTierPricing: TierPricingRule[] = [];
+  try {
+    normalizedTierPricing = normalizeTierPricingRules(input.tierPricing ?? []);
+  } catch (err) {
+    if (err instanceof MarketingError) {
+      throw new AdminError(err.statusCode, err.code, err.message);
+    }
+    throw err;
+  }
   const skuCode = input.skuCode.trim().toUpperCase();
   const productType: 'card_key' | 'account' = input.productType === 'account' ? 'account' : 'card_key';
   const itemLabel = productType === 'account' ? '成品号账号密码' : '初始卡密';
@@ -430,8 +474,8 @@ export async function createProduct(
     const [res] = await conn.query<ResultSetHeader>(
       `INSERT INTO products
         (sku_code, name, category, description, delivery_note, price_cents, stock_count,
-         max_per_order, status, product_type)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         max_per_order, status, product_type, tier_pricing_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         skuCode,
         input.name.trim(),
@@ -443,6 +487,7 @@ export async function createProduct(
         input.maxPerOrder,
         input.status,
         productType,
+        normalizedTierPricing.length > 0 ? JSON.stringify(normalizedTierPricing) : null,
       ]
     );
     const productId = res.insertId;
@@ -594,12 +639,14 @@ export async function updateProduct(
     maxPerOrder: number;
     status: ProductStatus;
     productType: ProductType;
+    tierPricing: TierPricingRule[];
     appendKeys: string[];
   }>,
   admin: AuthUser,
   ip: string
 ): Promise<{ product: ProductDTO; stockAdjustment?: ProductStockAdjustmentResult }> {
   await ensureProductTypeSchema();
+  await ensureMarketingSchema();
 
   const rawAppendKeys = patch.appendKeys ?? [];
   const nonEmptyAppendCount = rawAppendKeys.filter((k) => k.trim().length > 0).length;
@@ -691,6 +738,20 @@ export async function updateProduct(
         sets.push('product_type = ?');
         vals.push(effectiveProductType);
         appliedPatch.productType = effectiveProductType;
+      }
+      if (patch.tierPricing !== undefined) {
+        let normalizedTiers: TierPricingRule[] = [];
+        try {
+          normalizedTiers = normalizeTierPricingRules(patch.tierPricing);
+        } catch (err) {
+          if (err instanceof MarketingError) {
+            throw new AdminError(err.statusCode, err.code, err.message);
+          }
+          throw err;
+        }
+        sets.push('tier_pricing_json = ?');
+        vals.push(normalizedTiers.length > 0 ? JSON.stringify(normalizedTiers) : null);
+        appliedPatch.tierPricing = normalizedTiers;
       }
 
       // Stock can ONLY be increased via validated, deduplicated custom keys/credentials
@@ -865,6 +926,7 @@ export async function updateProduct(
     maxPerOrder: Number(r.max_per_order),
     status: r.status === 'inactive' ? 'inactive' : 'active',
     productType: normalizeProductType(r.product_type),
+    tierPricing: parseTierPricingJson(r.tier_pricing_json),
     updatedAt: new Date(r.updated_at).toISOString(),
   };
 
@@ -1141,6 +1203,397 @@ export async function deleteProducts(
   });
 
   return txResult;
+}
+
+/**
+ * After-sales key reissue / replacement: atomically allocates fresh available keys from the same SKU,
+ * attaches them to an existing paid/delivered order, decrements stock, triggers SSE + optional buyer email.
+ */
+export async function reissueOrderKeys(input: {
+  orderNo: string;
+  quantity: number;
+  reason: string;
+  resendEmail?: boolean;
+  admin: AuthUser;
+  ipAddress: string;
+}): Promise<{
+  order: OrderDTO;
+  reissuedKeys: DeliveredKeyItem[];
+  emailNotification: OrderEmailNotificationDTO | null;
+  message: string;
+}> {
+  const normalizedOrderNo = input.orderNo.trim().toUpperCase();
+  const qty = Math.floor(input.quantity);
+  if (!Number.isInteger(qty) || qty < 1 || qty > 20) {
+    throw new AdminError(400, 'INVALID_REISSUE_QTY', '单次售后补发数量须为 1 ~ 20');
+  }
+  const reason = input.reason.trim() || '管理员后台售后补发';
+
+  const txResult = await withTransaction(async (conn) => {
+    const [orderRows] = await conn.query<RowDataPacket[]>(
+      'SELECT * FROM orders WHERE order_no = ? LIMIT 1 FOR UPDATE',
+      [normalizedOrderNo]
+    );
+    const orderRow = orderRows[0];
+    if (!orderRow) {
+      throw new AdminError(404, 'ORDER_NOT_FOUND', '订单不存在');
+    }
+
+    const status = String(orderRow.status);
+    if (status !== 'paid' && status !== 'delivered') {
+      throw new AdminError(
+        409,
+        'ORDER_NOT_REISSUABLE',
+        '仅「已支付待发卡」或「已支付·已自动发货」状态的订单支持售后补发'
+      );
+    }
+
+    const orderId = Number(orderRow.id);
+    const productId = Number(orderRow.product_id);
+
+    const [prodRows] = await conn.query<RowDataPacket[]>(
+      'SELECT id, sku_code, name, stock_count, product_type FROM products WHERE id = ? LIMIT 1 FOR UPDATE',
+      [productId]
+    );
+    const prod = prodRows[0];
+    if (!prod) {
+      throw new AdminError(404, 'PRODUCT_NOT_FOUND', '关联商品 SKU 不存在，无法从库存池补发');
+    }
+
+    const unitLabel = prod.product_type === 'account' ? '个' : '张';
+
+    const [freshKeys] = await conn.query<RowDataPacket[]>(
+      `SELECT id, key_code_encrypted, key_mask, remark
+       FROM card_keys
+       WHERE product_id = ? AND status = 'available'
+       ORDER BY id ASC
+       LIMIT ?
+       FOR UPDATE SKIP LOCKED`,
+      [productId, qty]
+    );
+    if (freshKeys.length < qty) {
+      throw new AdminError(
+        409,
+        'INSUFFICIENT_STOCK',
+        `商品 ${String(prod.sku_code)} 当前可用库存仅剩 ${freshKeys.length} ${unitLabel}，不足以补发 ${qty} ${unitLabel}`
+      );
+    }
+
+    const keyIds = freshKeys.map((k) => Number(k.id));
+    await conn.query(
+      `UPDATE card_keys
+       SET status = 'sold',
+           order_id = ?,
+           locked_until = NULL,
+           sold_at = NOW(),
+           remark = CONCAT(CASE WHEN remark = '' THEN '' ELSE CONCAT(remark, ' | ') END, ?)
+       WHERE id IN (?)`,
+      [orderId, `售后补发: ${reason.slice(0, 80)}`, keyIds]
+    );
+
+    const itemValues = keyIds.map((kid) => [orderId, kid]);
+    await conn.query('INSERT INTO order_items (order_id, card_key_id) VALUES ?', [itemValues]);
+
+    await conn.query(
+      `UPDATE products
+       SET stock_count = GREATEST(0, stock_count - ?),
+           sold_count = sold_count + ?,
+           version = version + 1
+       WHERE id = ?`,
+      [keyIds.length, keyIds.length, productId]
+    );
+
+    await conn.query(
+      `UPDATE orders
+       SET status = 'delivered',
+           delivered_at = COALESCE(delivered_at, NOW())
+       WHERE id = ?`,
+      [orderId]
+    );
+
+    const [updatedOrderRows] = await conn.query<RowDataPacket[]>(
+      'SELECT * FROM orders WHERE id = ? LIMIT 1',
+      [orderId]
+    );
+    const allDeliveredKeys = await fetchDeliveredKeys(conn, orderId);
+    const nowIso = new Date().toISOString();
+    const reissuedKeys: DeliveredKeyItem[] = freshKeys.map((k) => ({
+      cardKeyId: Number(k.id),
+      keyCode: decryptCardKey(String(k.key_code_encrypted)),
+      keyMask: String(k.key_mask),
+      remark: `售后补发: ${reason.slice(0, 80)}`,
+      deliveredAt: nowIso,
+    }));
+
+    return {
+      orderId,
+      productId,
+      skuCode: String(prod.sku_code),
+      unitLabel,
+      order: mapOrderRow(updatedOrderRows[0], allDeliveredKeys),
+      reissuedKeys,
+    };
+  });
+
+  await refreshStockAndBroadcast('admin_reissue', [
+    { id: txResult.productId, skuCode: txResult.skuCode },
+  ]);
+
+  await scheduleProductStockoutEmailIfSoldOut({
+    productId: txResult.productId,
+    triggerReason: 'admin_reissue',
+    triggerOrderNo: normalizedOrderNo,
+  });
+
+  let emailNotification: OrderEmailNotificationDTO | null = null;
+  let emailNote = '';
+  if (input.resendEmail !== false) {
+    try {
+      const emailRes = await dispatchOrderEmail({
+        orderId: txResult.orderId,
+        eventType: 'order_delivered',
+        forceResend: true,
+        actor: input.admin,
+        ipAddress: input.ipAddress,
+      });
+      emailNotification = emailRes.notification;
+      emailNote = emailRes.sent ? '，并已将最新卡密重发至买家邮箱' : `（邮件提示：${emailRes.message}）`;
+    } catch (err) {
+      emailNotification = await fetchOrderEmailNotification(txResult.orderId);
+      emailNote = `（邮件重发失败：${err instanceof Error ? err.message : 'SMTP 异常'}）`;
+    }
+  } else {
+    emailNotification = await fetchOrderEmailNotification(txResult.orderId);
+  }
+
+  await recordAuditLog({
+    actorId: input.admin.id,
+    actorUsername: input.admin.username,
+    actorRole: input.admin.role,
+    action: 'ORDER_KEYS_REISSUED',
+    targetType: 'order',
+    targetId: normalizedOrderNo,
+    detail: {
+      quantity: txResult.reissuedKeys.length,
+      reason,
+      reissuedMasks: txResult.reissuedKeys.map((k) => k.keyMask),
+      resendEmail: input.resendEmail !== false,
+    },
+    ipAddress: input.ipAddress,
+  });
+
+  return {
+    order: { ...txResult.order, emailNotification },
+    reissuedKeys: txResult.reissuedKeys,
+    emailNotification,
+    message: `已为订单 ${normalizedOrderNo} 售后补发 ${txResult.reissuedKeys.length} ${txResult.unitLabel}新库存${emailNote}`,
+  };
+}
+
+/**
+ * Generate a 2-sheet Excel financial reconciliation workbook for admin orders (formula-injection safe).
+ */
+export async function exportAdminOrdersExcel(
+  params: {
+    status?: string;
+    search?: string;
+    startDate?: string;
+    endDate?: string;
+  },
+  admin: AuthUser,
+  ipAddress: string
+): Promise<{ buffer: Buffer; filename: string; rowCount: number }> {
+  await ensureMarketingSchema();
+  const conditions: string[] = [];
+  const values: unknown[] = [];
+
+  if (params.status && params.status !== 'all') {
+    conditions.push('o.status = ?');
+    values.push(params.status);
+  }
+  if (params.search && params.search.trim().length > 0) {
+    const q = `%${params.search.trim()}%`;
+    conditions.push(
+      '(o.order_no LIKE ? OR o.contact_email LIKE ? OR o.buyer_username_snapshot LIKE ? OR o.sku_code_snapshot LIKE ? OR o.product_name_snapshot LIKE ?)'
+    );
+    values.push(q, q, q, q, q);
+  }
+  if (params.startDate && /^\d{4}-\d{2}-\d{2}$/.test(params.startDate.trim())) {
+    conditions.push('o.created_at >= ?');
+    values.push(`${params.startDate.trim()} 00:00:00`);
+  }
+  if (params.endDate && /^\d{4}-\d{2}-\d{2}$/.test(params.endDate.trim())) {
+    conditions.push('o.created_at <= ?');
+    values.push(`${params.endDate.trim()} 23:59:59`);
+  }
+
+  const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT o.*,
+            GROUP_CONCAT(ck.key_mask ORDER BY oi.id SEPARATOR ', ') AS delivered_masks
+     FROM orders o
+     LEFT JOIN order_items oi ON oi.order_id = o.id
+     LEFT JOIN card_keys ck ON ck.id = oi.card_key_id
+     ${whereSql}
+     GROUP BY o.id
+     ORDER BY o.created_at DESC
+     LIMIT 10000`,
+    values
+  );
+
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'KEYVAULT Admin';
+  wb.created = new Date();
+
+  const detailSheet = wb.addWorksheet('订单财务明细');
+  detailSheet.columns = [
+    { header: '订单编号', key: 'orderNo', width: 24 },
+    { header: '下单时间', key: 'createdAt', width: 20 },
+    { header: '订单状态', key: 'status', width: 16 },
+    { header: '买家账号', key: 'buyer', width: 16 },
+    { header: '联系邮箱', key: 'email', width: 26 },
+    { header: 'SKU 编码', key: 'sku', width: 20 },
+    { header: '商品名称', key: 'productName', width: 28 },
+    { header: '数量', key: 'quantity', width: 8 },
+    { header: '原价(元)', key: 'originalYuan', width: 12 },
+    { header: '优惠减免(元)', key: 'discountYuan', width: 13 },
+    { header: '优惠码', key: 'couponCode', width: 14 },
+    { header: '实付金额(元)', key: 'paidYuan', width: 13 },
+    { header: '已退金额(元)', key: 'refundedYuan', width: 13 },
+    { header: '净收金额(元)', key: 'netYuan', width: 13 },
+    { header: '支付宝交易号', key: 'tradeNo', width: 30 },
+    { header: '已发脱敏卡密', key: 'masks', width: 28 },
+  ];
+  detailSheet.getRow(1).font = { bold: true };
+
+  let paidOrderCount = 0;
+  let totalPaidCents = 0;
+  let totalRefundedCents = 0;
+  let totalDiscountCents = 0;
+
+  const skuSummaryMap = new Map<
+    string,
+    { skuCode: string; name: string; paidOrders: number; paidQty: number; paidCents: number; refundedCents: number }
+  >();
+
+  for (const r of rows) {
+    const status = String(r.status);
+    const qty = Number(r.quantity);
+    const totalCents = Number(r.total_amount_cents);
+    const origCents =
+      r.original_amount_cents !== null && r.original_amount_cents !== undefined
+        ? Number(r.original_amount_cents)
+        : Number(r.unit_price_cents) * qty;
+    const discCents = Number(r.discount_cents ?? 0);
+    const refCents = Number(r.refunded_amount_cents ?? 0);
+    const isPaid = status === 'paid' || status === 'delivered' || status === 'refunded';
+    const netCents = isPaid ? Math.max(0, totalCents - refCents) : 0;
+
+    if (isPaid) {
+      paidOrderCount += 1;
+      totalPaidCents += totalCents;
+      totalRefundedCents += refCents;
+      totalDiscountCents += discCents;
+      const sku = String(r.sku_code_snapshot);
+      const prev = skuSummaryMap.get(sku) ?? {
+        skuCode: sku,
+        name: String(r.product_name_snapshot),
+        paidOrders: 0,
+        paidQty: 0,
+        paidCents: 0,
+        refundedCents: 0,
+      };
+      prev.paidOrders += 1;
+      prev.paidQty += qty;
+      prev.paidCents += totalCents;
+      prev.refundedCents += refCents;
+      skuSummaryMap.set(sku, prev);
+    }
+
+    detailSheet.addRow({
+      orderNo: sanitizeSpreadsheetCell(String(r.order_no)),
+      createdAt: new Date(r.created_at).toISOString().replace('T', ' ').slice(0, 19),
+      status,
+      buyer: sanitizeSpreadsheetCell(r.buyer_username_snapshot ? String(r.buyer_username_snapshot) : '游客买家'),
+      email: sanitizeSpreadsheetCell(String(r.contact_email)),
+      sku: sanitizeSpreadsheetCell(String(r.sku_code_snapshot)),
+      productName: sanitizeSpreadsheetCell(String(r.product_name_snapshot)),
+      quantity: qty,
+      originalYuan: Number((origCents / 100).toFixed(2)),
+      discountYuan: Number((discCents / 100).toFixed(2)),
+      couponCode: sanitizeSpreadsheetCell(r.coupon_code ? String(r.coupon_code) : ''),
+      paidYuan: isPaid ? Number((totalCents / 100).toFixed(2)) : 0,
+      refundedYuan: Number((refCents / 100).toFixed(2)),
+      netYuan: Number((netCents / 100).toFixed(2)),
+      tradeNo: sanitizeSpreadsheetCell(r.payment_trade_no ? String(r.payment_trade_no) : ''),
+      masks: sanitizeSpreadsheetCell(r.delivered_masks ? String(r.delivered_masks) : ''),
+    });
+  }
+
+  const summarySheet = wb.addWorksheet('营收与SKU汇总');
+  summarySheet.columns = [
+    { header: '指标 / SKU 编码', key: 'col1', width: 24 },
+    { header: '数值 / 商品名称', key: 'col2', width: 32 },
+    { header: '成交笔数', key: 'col3', width: 12 },
+    { header: '成交数量', key: 'col4', width: 12 },
+    { header: '实付总额(元)', key: 'col5', width: 15 },
+    { header: '累计退款(元)', key: 'col6', width: 15 },
+    { header: '净营收(元)', key: 'col7', width: 15 },
+  ];
+  summarySheet.getRow(1).font = { bold: true };
+  summarySheet.addRow({ col1: '导出订单总行数', col2: rows.length });
+  summarySheet.addRow({ col1: '已付款成交单数', col2: paidOrderCount });
+  summarySheet.addRow({ col1: '实付总额(元)', col2: Number((totalPaidCents / 100).toFixed(2)) });
+  summarySheet.addRow({ col1: '优惠减免总额(元)', col2: Number((totalDiscountCents / 100).toFixed(2)) });
+  summarySheet.addRow({ col1: '累计退款总额(元)', col2: Number((totalRefundedCents / 100).toFixed(2)) });
+  summarySheet.addRow({
+    col1: '净营收总额(元)',
+    col2: Number((Math.max(0, totalPaidCents - totalRefundedCents) / 100).toFixed(2)),
+  });
+  summarySheet.addRow({});
+  const skuHeaderRow = summarySheet.addRow({
+    col1: 'SKU 编码',
+    col2: '商品名称',
+    col3: '成交笔数',
+    col4: '成交数量',
+    col5: '实付总额(元)',
+    col6: '累计退款(元)',
+    col7: '净营收(元)',
+  });
+  skuHeaderRow.font = { bold: true };
+
+  const sortedSkus = Array.from(skuSummaryMap.values()).sort(
+    (a, b) => b.paidCents - b.refundedCents - (a.paidCents - a.refundedCents)
+  );
+  for (const s of sortedSkus) {
+    summarySheet.addRow({
+      col1: sanitizeSpreadsheetCell(s.skuCode),
+      col2: sanitizeSpreadsheetCell(s.name),
+      col3: s.paidOrders,
+      col4: s.paidQty,
+      col5: Number((s.paidCents / 100).toFixed(2)),
+      col6: Number((s.refundedCents / 100).toFixed(2)),
+      col7: Number((Math.max(0, s.paidCents - s.refundedCents) / 100).toFixed(2)),
+    });
+  }
+
+  const arrBuf = await wb.xlsx.writeBuffer();
+  const buffer = Buffer.from(arrBuf);
+  const stamp = new Date().toISOString().slice(0, 10);
+  const filename = `taotaoky-orders-${stamp}.xlsx`;
+
+  await recordAuditLog({
+    actorId: admin.id,
+    actorUsername: admin.username,
+    actorRole: admin.role,
+    action: 'ORDERS_EXPORTED',
+    targetType: 'order',
+    targetId: filename,
+    detail: { rowCount: rows.length, ...params },
+    ipAddress,
+  });
+
+  return { buffer, filename, rowCount: rows.length };
 }
 
 export async function listAdminCardKeys(params: {

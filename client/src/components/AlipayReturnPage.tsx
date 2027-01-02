@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AlipayQueryResultDTO } from '../../../shared/types';
 import { api, ApiError } from '../api/client';
+import { useSiteConfig } from '../context/SiteConfigContext';
 import {
   downloadTextFile,
   emailNotificationStatusLabel,
@@ -29,6 +30,7 @@ export function AlipayReturnPage({
   onGoOrderManage,
   onRefreshCatalog,
 }: AlipayReturnPageProps) {
+  const { config: siteConfig } = useSiteConfig();
   const searchString = window.location.search;
 
   const queryParams = useMemo(() => {
@@ -268,7 +270,7 @@ export function AlipayReturnPage({
                             `订单号: ${result.order.orderNo}`,
                             `支付宝交易号: ${result.order.paymentTradeNo ?? ''}`,
                             `发货时间: ${formatTime(result.order.deliveredAt)}`,
-                            ...(!isAcc ? [`卡密使用地址: ${CARD_KEY_USAGE_URL}`] : []),
+                            ...(!isAcc ? [`卡密使用地址: ${siteConfig.cardKeyUsageUrl || CARD_KEY_USAGE_URL}`] : []),
                             `----------------------------------------`,
                             ...result.order.deliveredKeys!.map((k, i) => `${i + 1}. ${k.keyCode}`),
                           ];

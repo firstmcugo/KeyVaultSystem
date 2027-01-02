@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { OrderDTO } from '../../../shared/types';
+import { useSiteConfig } from '../context/SiteConfigContext';
 import { SheerIdGuideButton } from './SheerIdVideoModal';
 
 export const CARD_KEY_USAGE_URL = 'https://www.geminipass.si';
@@ -17,11 +18,13 @@ interface CardKeyUsageBoxProps {
 }
 
 export function CardKeyUsageBox({ compact = false }: CardKeyUsageBoxProps) {
+  const { config } = useSiteConfig();
   const [copied, setCopied] = useState(false);
+  const usageUrl = config.cardKeyUsageUrl || CARD_KEY_USAGE_URL;
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(CARD_KEY_USAGE_URL);
+      await navigator.clipboard.writeText(usageUrl);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
@@ -37,12 +40,12 @@ export function CardKeyUsageBox({ compact = false }: CardKeyUsageBoxProps) {
           <span>卡密使用地址</span>
         </div>
         <a
-          href={CARD_KEY_USAGE_URL}
+          href={usageUrl}
           target="_blank"
           rel="noopener noreferrer"
           className="mono kv-usage-link"
         >
-          {CARD_KEY_USAGE_URL}
+          {usageUrl}
         </a>
       </div>
 
@@ -55,7 +58,7 @@ export function CardKeyUsageBox({ compact = false }: CardKeyUsageBoxProps) {
           {copied ? '已复制' : '复制地址'}
         </button>
         <a
-          href={CARD_KEY_USAGE_URL}
+          href={usageUrl}
           target="_blank"
           rel="noopener noreferrer"
           className="kv-btn kv-btn-primary kv-btn-sm"

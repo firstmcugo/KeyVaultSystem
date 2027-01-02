@@ -57,6 +57,18 @@ import {
   setEmailTransportForTests,
 } from '../src/services/emailService.js';
 import { createApp, isAllowedCorsOrigin } from '../src/app.js';
+import {
+  DEFAULT_SITE_CONFIG,
+  isSafeHttpOrRelativeUrl,
+  normalizeSiteConfigInput,
+  SiteConfigError,
+} from '../src/services/siteSettingsService.js';
+import {
+  calculateOrderPricing,
+  MarketingError,
+  normalizeTierPricingRules,
+  parseTierPricingJson,
+} from '../src/services/marketingService.js';
 
 test('BloomFilter guarantees zero false negatives and rejects unknown penetration probes', () => {
   const bf = new BloomFilter(2000, 0.005);
@@ -908,4 +920,249 @@ test('SKU deletion schema and protection rules validate product IDs and safeguar
   assert.match(multiProtected, /1 笔关联历史订单/);
   assert.match(multiProtected, /3 条待支付锁库/);
   assert.match(multiProtected, /5 条已售出/);
+});
+
+test('SiteConfig normalization validates URLs (blocking XSS schemes), sanitizes items, and clamps anti-hoarding limits', () => {
+  assert.equal(isSafeHttpOrRelativeUrl('https://example.com/path', false), true);
+  assert.equal(isSafeHttpOrRelativeUrl('/videos/guide.mp4', true), true);
+  assert.equal(isSafeHttpOrRelativeUrl('/videos/guide.mp4', false), false);
+  assert.equal(isSafeHttpOrRelativeUrl('//evil.example/a.mp4', true), false);
+  assert.equal(isSafeHttpOrRelativeUrl('javascript:alert(1)', true), false);
+  assert.equal(isSafeHttpOrRelativeUrl('data:text/html,<h1>x</h1>', true), false);
+
+  const normalized = normalizeSiteConfigInput(
+    {
+      siteNoticeEnabled: false,
+      siteNoticeTitle: '  新公告标题  ',
+      siteNoticeItems: ['  条目一 ', '', '条目二'],
+      supportLabel: '官方售后群',
+      supportUrl: 'https://t.me/test_support',
+      cardKeyUsageUrl: 'https://verify.example.com/',
+      sheerIdVideoUrl: '/videos/custom-guide.mp4',
+      allowGuestCheckout: false,
+      maxPendingOrdersPerUser: 99,
+      maxPendingOrdersPerIp: 0,
+    },
+    DEFAULT_SITE_CONFIG
+  );
+
+  assert.equal(normalized.siteNoticeEnabled, false);
+  assert.equal(normalized.siteNoticeTitle, '新公告标题');
+  assert.deepEqual(normalized.siteNoticeItems, ['条目一', '条目二']);
+  assert.equal(normalized.allowGuestCheckout, false);
+  assert.equal(normalized.maxPendingOrdersPerUser, 10);
+  assert.equal(normalized.maxPendingOrdersPerIp, 1);
+
+  assert.throws(
+    () => normalizeSiteConfigInput({ supportUrl: 'javascript:alert(1)' }),
+    SiteConfigError
+  );
+  assert.throws(
+    () => normalizeSiteConfigInput({ cardKeyUsageUrl: '/relative-not-allowed' }),
+    SiteConfigError
+  );
+  assert.throws(
+    () => normalizeSiteConfigInput({ sheerIdVideoUrl: 'vbscript:msgbox(1)' }),
+    SiteConfigError
+  );
+});
+
+test('Tier pricing and coupon integer-cent calculator applies rules accurately, enforces 1-cent floor, and rejects invalid coupons', () => {
+  const tiers = normalizeTierPricingRules([
+    { minQty: 5, discountPercent: 85 },
+    { minQty: 3, discountPercent: 95 },
+  ]);
+  assert.deepEqual(tiers, [
+    { minQty: 3, discountPercent: 95 },
+    { minQty: 5, discountPercent: 85 },
+  ]);
+  assert.deepEqual(parseTierPricingJson(JSON.stringify(tiers)), tiers);
+  assert.throws(() => normalizeTierPricingRules([{ minQty: 1, discountPercent: 90 }]), MarketingError);
+  assert.throws(
+    () =>
+      normalizeTierPricingRules([
+        { minQty: 3, discountPercent: 95 },
+        { minQty: 3, discountPercent: 90 },
+      ]),
+    MarketingError
+  );
+
+  // Quantity 3 @ 1000 cents = 3000 -> 95% = 2850 (tier discount 150) + fixed coupon 500 -> 2350
+  const fixedRes = calculateOrderPricing({
+    productId: 10,
+    unitPriceCents: 1000,
+    quantity: 3,
+    tierPricing: tiers,
+    coupon: {
+      code: 'SAVE5',
+      name: '立减5元',
+      discountType: 'fixed',
+      discountValue: 500,
+      minOrderCents: 2000,
+      maxUses: 10,
+      usedCount: 2,
+      productId: null,
+      status: 'active',
+      expiresAt: null,
+    },
+  });
+  assert.equal(fixedRes.originalAmountCents, 3000);
+  assert.equal(fixedRes.tierDiscountCents, 150);
+  assert.equal(fixedRes.couponDiscountCents, 500);
+  assert.equal(fixedRes.totalDiscountCents, 650);
+  assert.equal(fixedRes.finalAmountCents, 2350);
+
+  // Fixed coupon larger than order still preserves 1-cent (¥0.01) Alipay minimum floor
+  const floorRes = calculateOrderPricing({
+    productId: 10,
+    unitPriceCents: 200,
+    quantity: 1,
+    tierPricing: [],
+    coupon: {
+      code: 'HUGE99',
+      name: '超大额立减',
+      discountType: 'fixed',
+      discountValue: 9900,
+      minOrderCents: 0,
+      maxUses: 0,
+      usedCount: 0,
+      productId: 10,
+      status: 'active',
+      expiresAt: null,
+    },
+  });
+  assert.equal(floorRes.finalAmountCents, 1);
+  assert.equal(floorRes.couponDiscountCents, 199);
+
+  // Percent coupon: 80% paid (8折) on 2000 -> 1600
+  const pctRes = calculateOrderPricing({
+    productId: 10,
+    unitPriceCents: 1000,
+    quantity: 2,
+    tierPricing: [],
+    coupon: {
+      code: 'VIP80',
+      name: '会员8折',
+      discountType: 'percent',
+      discountValue: 80,
+      minOrderCents: 1000,
+      maxUses: 5,
+      usedCount: 4,
+      productId: null,
+      status: 'active',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    },
+  });
+  assert.equal(pctRes.finalAmountCents, 1600);
+  assert.equal(pctRes.couponDiscountCents, 400);
+
+  // Expired, product-mismatch, below-threshold, and exhausted coupons are rejected
+  assert.throws(
+    () =>
+      calculateOrderPricing({
+        productId: 10,
+        unitPriceCents: 1000,
+        quantity: 1,
+        tierPricing: [],
+        coupon: {
+          code: 'EXPIRED',
+          name: '已过期',
+          discountType: 'fixed',
+          discountValue: 100,
+          minOrderCents: 0,
+          maxUses: 0,
+          usedCount: 0,
+          productId: null,
+          status: 'active',
+          expiresAt: new Date(Date.now() - 60_000).toISOString(),
+        },
+      }),
+    MarketingError
+  );
+  assert.throws(
+    () =>
+      calculateOrderPricing({
+        productId: 10,
+        unitPriceCents: 1000,
+        quantity: 1,
+        tierPricing: [],
+        coupon: {
+          code: 'OTHER_SKU',
+          name: '限其他商品',
+          discountType: 'fixed',
+          discountValue: 100,
+          minOrderCents: 0,
+          maxUses: 0,
+          usedCount: 0,
+          productId: 99,
+          status: 'active',
+          expiresAt: null,
+        },
+      }),
+    MarketingError
+  );
+  assert.throws(
+    () =>
+      calculateOrderPricing({
+        productId: 10,
+        unitPriceCents: 500,
+        quantity: 1,
+        tierPricing: [],
+        coupon: {
+          code: 'MIN10',
+          name: '满10元可用',
+          discountType: 'fixed',
+          discountValue: 100,
+          minOrderCents: 1000,
+          maxUses: 0,
+          usedCount: 0,
+          productId: null,
+          status: 'active',
+          expiresAt: null,
+        },
+      }),
+    MarketingError
+  );
+  assert.throws(
+    () =>
+      calculateOrderPricing({
+        productId: 10,
+        unitPriceCents: 1000,
+        quantity: 1,
+        tierPricing: [],
+        coupon: {
+          code: 'SOLDOUT',
+          name: '领光了',
+          discountType: 'fixed',
+          discountValue: 100,
+          minOrderCents: 0,
+          maxUses: 5,
+          usedCount: 5,
+          productId: null,
+          status: 'active',
+          expiresAt: null,
+        },
+      }),
+    MarketingError
+  );
+});
+
+test('Reset-password OTP HMAC is purpose-isolated and renders dedicated password-reset verification email', () => {
+  const email = 'buyer@example.com';
+  const code = generateEmailVerificationCode();
+  const resetHash = hashEmailVerificationCode(email, 'reset_password', code);
+
+  assert.equal(verifyEmailVerificationCodeHash(email, 'reset_password', code, resetHash), true);
+  assert.equal(verifyEmailVerificationCodeHash(email, 'login', code, resetHash), false);
+  assert.equal(verifyEmailVerificationCodeHash(email, 'register', code, resetHash), false);
+
+  const rendered = buildAuthVerificationEmailContent({
+    email,
+    purpose: 'reset_password',
+    code,
+    expiresInMinutes: 10,
+  });
+  assert.match(rendered.subject, /密码重置|重置密码/);
+  assert.match(rendered.text, new RegExp(code));
+  assert.match(rendered.html, new RegExp(code));
 });

@@ -178,7 +178,7 @@ export async function ensureEmailVerificationCodesTable(): Promise<void> {
     CREATE TABLE IF NOT EXISTS email_verification_codes (
       id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
       email VARCHAR(160) NOT NULL,
-      purpose ENUM('register', 'login') NOT NULL,
+      purpose ENUM('register', 'login', 'reset_password') NOT NULL,
       code_hash CHAR(64) NOT NULL,
       failed_attempts INT UNSIGNED NOT NULL DEFAULT 0,
       max_attempts INT UNSIGNED NOT NULL DEFAULT 5,
@@ -193,6 +193,18 @@ export async function ensureEmailVerificationCodesTable(): Promise<void> {
       KEY idx_evc_ip_created (client_ip, created_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
   `);
+  const [colRows] = await pool.query<RowDataPacket[]>(
+    `SELECT COLUMN_TYPE
+     FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'email_verification_codes' AND COLUMN_NAME = 'purpose'
+     LIMIT 1`
+  );
+  const colType = String(colRows[0]?.COLUMN_TYPE ?? '');
+  if (colType && !colType.includes("'reset_password'")) {
+    await pool.query(
+      `ALTER TABLE email_verification_codes MODIFY COLUMN purpose ENUM('register', 'login', 'reset_password') NOT NULL`
+    );
+  }
   emailCodesTableEnsured = true;
 }
 
@@ -258,7 +270,7 @@ export async function sendEmailVerificationCode(input: {
   let actorUsername = 'anonymous';
   let actorRole = 'guest';
 
-  if (input.purpose === 'login') {
+  if (input.purpose === 'login' || input.purpose === 'reset_password') {
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT id, username, email, role, status, locked_until
        FROM users
@@ -271,20 +283,28 @@ export async function sendEmailVerificationCode(input: {
       throw new AuthError(
         404,
         'ACCOUNT_NOT_FOUND',
-        '该邮箱尚未注册，请先切换至「立即注册」完成邮箱验证注册'
+        input.purpose === 'reset_password'
+          ? '未找到绑定该邮箱的账号，请核对邮箱地址'
+          : '该邮箱尚未注册，请先切换至「立即注册」完成邮箱验证注册'
       );
     }
     if (userRow.role === 'admin') {
       throw new AuthError(
         403,
         'ADMIN_PASSWORD_LOGIN_ONLY',
-        '管理员账号请使用「密码登录」方式验证身份'
+        input.purpose === 'reset_password'
+          ? '管理员账号不支持前台邮箱重置密码，请在后台或运维端修改'
+          : '管理员账号请使用「密码登录」方式验证身份'
       );
     }
     if (userRow.status !== 'active') {
       throw new AuthError(403, 'ACCOUNT_DISABLED', '该账号已被停用');
     }
-    if (userRow.locked_until && new Date(userRow.locked_until).getTime() > Date.now()) {
+    if (
+      input.purpose === 'login' &&
+      userRow.locked_until &&
+      new Date(userRow.locked_until).getTime() > Date.now()
+    ) {
       const remainMin = Math.ceil((new Date(userRow.locked_until).getTime() - Date.now()) / 60000);
       throw new AuthError(
         423,
@@ -916,4 +936,149 @@ export async function authenticateAccount(input: {
   });
 
   return authUser;
+}
+
+export async function resetPasswordWithEmailCode(input: {
+  email: string;
+  emailCode: string;
+  newPassword: string;
+  ipAddress: string;
+}): Promise<AuthUser> {
+  await ensureEmailVerificationCodesTable();
+  const email = normalizeEmailAddress(input.email);
+  const emailCode = input.emailCode.trim();
+  if (!email || !BASIC_EMAIL_RE.test(email)) {
+    throw new AuthError(400, 'INVALID_EMAIL', '请输入有效的邮箱地址');
+  }
+
+  const newHash = await hashPassword(input.newPassword);
+  const conn = await pool.getConnection();
+  let txOpen = false;
+
+  try {
+    await conn.beginTransaction();
+    txOpen = true;
+
+    const [rows] = await conn.query<RowDataPacket[]>(
+      `SELECT id, username, email, role, status
+       FROM users
+       WHERE email = ?
+       LIMIT 1
+       FOR UPDATE`,
+      [email]
+    );
+    const userRow = rows[0];
+    if (!userRow) {
+      await conn.rollback();
+      txOpen = false;
+      throw new AuthError(404, 'ACCOUNT_NOT_FOUND', '未找到绑定该邮箱的账号');
+    }
+    if (userRow.role === 'admin') {
+      await conn.rollback();
+      txOpen = false;
+      throw new AuthError(
+        403,
+        'ADMIN_PASSWORD_LOGIN_ONLY',
+        '管理员账号不支持前台邮箱重置密码'
+      );
+    }
+    if (userRow.status !== 'active') {
+      await conn.rollback();
+      txOpen = false;
+      throw new AuthError(403, 'ACCOUNT_DISABLED', '该账号已被停用');
+    }
+
+    try {
+      await verifyAndConsumeEmailCodeInTx(conn, {
+        email,
+        purpose: 'reset_password',
+        code: emailCode,
+        ipAddress: input.ipAddress,
+        actorId: Number(userRow.id),
+        actorUsername: String(userRow.username),
+        actorRole: String(userRow.role),
+      });
+    } catch (err) {
+      txOpen = false;
+      throw err;
+    }
+
+    await conn.query(
+      `UPDATE users
+       SET password_hash = ?, failed_login_attempts = 0, locked_until = NULL, last_login_at = NOW()
+       WHERE id = ?`,
+      [newHash, userRow.id]
+    );
+
+    await conn.commit();
+    txOpen = false;
+
+    const authUser: AuthUser = {
+      id: Number(userRow.id),
+      username: String(userRow.username),
+      email: userRow.email ? String(userRow.email) : null,
+      role: 'user',
+    };
+
+    await recordAuditLog({
+      actorId: authUser.id,
+      actorUsername: authUser.username,
+      actorRole: authUser.role,
+      action: 'USER_PASSWORD_RESET',
+      targetType: 'auth',
+      targetId: String(authUser.id),
+      detail: { email },
+      ipAddress: input.ipAddress,
+    });
+
+    return authUser;
+  } catch (err) {
+    if (txOpen) {
+      await conn.rollback().catch(() => {});
+    }
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
+
+export async function changeUserPassword(input: {
+  user: AuthUser;
+  currentPassword: string;
+  newPassword: string;
+  ipAddress: string;
+}): Promise<void> {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    'SELECT id, password_hash, status FROM users WHERE id = ? LIMIT 1',
+    [input.user.id]
+  );
+  const row = rows[0];
+  if (!row || row.status !== 'active') {
+    throw new AuthError(404, 'ACCOUNT_NOT_FOUND', '当前账号状态异常，无法修改密码');
+  }
+
+  const valid = await verifyPassword(input.currentPassword, String(row.password_hash));
+  if (!valid) {
+    throw new AuthError(401, 'INVALID_CURRENT_PASSWORD', '当前密码输入错误');
+  }
+
+  if (input.currentPassword === input.newPassword) {
+    throw new AuthError(400, 'PASSWORD_UNCHANGED', '新密码不能与当前密码相同');
+  }
+
+  const newHash = await hashPassword(input.newPassword);
+  await pool.query(
+    'UPDATE users SET password_hash = ?, failed_login_attempts = 0, locked_until = NULL WHERE id = ?',
+    [newHash, input.user.id]
+  );
+
+  await recordAuditLog({
+    actorId: input.user.id,
+    actorUsername: input.user.username,
+    actorRole: input.user.role,
+    action: 'USER_PASSWORD_CHANGED',
+    targetType: 'auth',
+    targetId: String(input.user.id),
+    ipAddress: input.ipAddress,
+  });
 }

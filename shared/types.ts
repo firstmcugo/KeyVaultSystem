@@ -1,7 +1,72 @@
 export type UserRole = 'user' | 'admin';
-export type EmailVerificationPurpose = 'register' | 'login';
+export type EmailVerificationPurpose = 'register' | 'login' | 'reset_password';
 export type ProductStatus = 'active' | 'inactive';
 export type ProductType = 'card_key' | 'account';
+export type CouponDiscountType = 'fixed' | 'percent';
+
+export interface TierPricingRule {
+  minQty: number;
+  /** Discount percentage to pay, e.g. 95 means 95折 (5% off), 90 means 9折 (10% off) */
+  discountPercent: number;
+}
+
+export interface SiteConfigDTO {
+  siteNoticeEnabled: boolean;
+  siteNoticeTitle: string;
+  siteNoticeItems: string[];
+  supportLabel: string;
+  supportUrl: string;
+  cardKeyUsageUrl: string;
+  sheerIdVideoUrl: string;
+  allowGuestCheckout: boolean;
+  maxPendingOrdersPerUser: number;
+  maxPendingOrdersPerIp: number;
+  updatedBy: string | null;
+  updatedAt: string | null;
+}
+
+export interface CouponAdminDTO {
+  id: number;
+  code: string;
+  name: string;
+  discountType: CouponDiscountType;
+  /** Fixed amount in cents when discountType='fixed'; percentage paid (1-99) when discountType='percent' */
+  discountValue: number;
+  minOrderCents: number;
+  maxUses: number;
+  usedCount: number;
+  productId: number | null;
+  productSkuCode: string | null;
+  productName: string | null;
+  status: 'active' | 'inactive';
+  expiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrderPricingPreviewDTO {
+  unitPriceCents: number;
+  quantity: number;
+  originalAmountCents: number;
+  appliedTierRule: TierPricingRule | null;
+  tierDiscountCents: number;
+  couponCode: string | null;
+  couponName: string | null;
+  couponDiscountCents: number;
+  totalDiscountCents: number;
+  finalAmountCents: number;
+}
+
+export interface RestockSubscriptionAdminDTO {
+  id: number;
+  productId: number;
+  skuCode: string;
+  productName: string;
+  email: string;
+  status: 'pending' | 'notified';
+  notifiedAt: string | null;
+  createdAt: string;
+}
 export type CardKeyStatus = 'available' | 'locked' | 'sold' | 'void';
 export type OrderStatus =
   | 'pending_payment'
@@ -106,6 +171,7 @@ export interface ProductDTO {
   maxPerOrder: number;
   status: ProductStatus;
   productType: ProductType;
+  tierPricing?: TierPricingRule[];
   updatedAt: string;
 }
 
@@ -144,6 +210,9 @@ export interface OrderDTO {
   productType: ProductType;
   unitPriceCents: number;
   quantity: number;
+  originalAmountCents?: number;
+  discountCents?: number;
+  couponCode?: string | null;
   totalAmountCents: number;
   refundedAmountCents: number;
   status: OrderStatus;

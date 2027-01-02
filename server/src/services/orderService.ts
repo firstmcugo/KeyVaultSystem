@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import type {
   AuthUser,
@@ -26,6 +27,15 @@ import {
   scheduleOrderPaymentEmail,
   scheduleProductStockoutEmailIfSoldOut,
 } from './emailService.js';
+import { getSiteConfig } from './siteSettingsService.js';
+import {
+  calculateOrderPricing,
+  ensureMarketingSchema,
+  MarketingError,
+  parseTierPricingJson,
+  releaseCouponInTx,
+  reserveCouponInTx,
+} from './marketingService.js';
 
 export class OrderError extends Error {
   constructor(
@@ -56,6 +66,12 @@ export function mapOrderRow(
     productType: row.product_type === 'account' ? 'account' : 'card_key',
     unitPriceCents: Number(row.unit_price_cents),
     quantity: Number(row.quantity),
+    originalAmountCents:
+      row.original_amount_cents !== null && row.original_amount_cents !== undefined
+        ? Number(row.original_amount_cents)
+        : Number(row.unit_price_cents) * Number(row.quantity),
+    discountCents: Number(row.discount_cents ?? 0),
+    couponCode: row.coupon_code ? String(row.coupon_code) : null,
     totalAmountCents: Number(row.total_amount_cents),
     refundedAmountCents: Number(row.refunded_amount_cents ?? 0),
     status: row.status as OrderStatus,
@@ -143,13 +159,16 @@ export async function createOrder(input: {
   productId: number;
   quantity: number;
   contactEmail: string;
-  querySecret: string;
+  querySecret?: string;
+  couponCode?: string;
   idempotencyKey: string;
   paymentChannel: 'alipay';
   user?: AuthUser;
   clientIp: string;
 }): Promise<{ order: OrderDTO; idempotentReplay: boolean }> {
   await ensureProductTypeSchema();
+  await ensureMarketingSchema();
+
   const [existingIdem] = await pool.query<RowDataPacket[]>(
     'SELECT * FROM orders WHERE idempotency_key = ? LIMIT 1',
     [input.idempotencyKey]
@@ -166,11 +185,70 @@ export async function createOrder(input: {
     };
   }
 
-  const querySecretHash = await hashPassword(input.querySecret);
+  const siteConfig = await getSiteConfig();
+  if (!input.user && !siteConfig.allowGuestCheckout) {
+    throw new OrderError(401, 'UNAUTHENTICATED', '当前商店已开启登录后购买，请先登录账号');
+  }
+
+  const trimmedSecret = input.querySecret?.trim() || '';
+  if (!input.user && trimmedSecret.length < 4) {
+    throw new OrderError(400, 'QUERY_SECRET_REQUIRED', '游客快捷下单请设置 4~32 位查单提取密码');
+  }
+  const effectiveSecret =
+    trimmedSecret.length >= 4 ? trimmedSecret : crypto.randomBytes(12).toString('hex');
+  const querySecretHash = await hashPassword(effectiveSecret);
 
   const txResult = await withTransaction(async (conn) => {
+    // Anti-hoarding guard: cap concurrent unpaid pending_payment orders per user and per IP
+    if (input.user && input.user.role !== 'admin') {
+      const [userPendingRows] = await conn.query<RowDataPacket[]>(
+        `SELECT order_no
+         FROM orders
+         WHERE user_id = ? AND status = 'pending_payment' AND expires_at > NOW()
+         ORDER BY created_at DESC`,
+        [input.user.id]
+      );
+      if (userPendingRows.length >= siteConfig.maxPendingOrdersPerUser) {
+        throw new OrderError(
+          429,
+          'TOO_MANY_PENDING_ORDERS',
+          `您当前已有 ${userPendingRows.length} 笔待支付订单（上限 ${siteConfig.maxPendingOrdersPerUser} 笔），请先前往「订单管理 → 待支付订单」完成付款或取消释放库存后再下新单`,
+          {
+            activePendingCount: userPendingRows.length,
+            maxAllowed: siteConfig.maxPendingOrdersPerUser,
+            existingOrderNos: userPendingRows.map((r) => String(r.order_no)),
+          }
+        );
+      }
+    }
+
+    if (input.clientIp && input.clientIp !== 'unknown' && input.user?.role !== 'admin') {
+      const ipCap = input.user
+        ? siteConfig.maxPendingOrdersPerIp
+        : Math.min(2, siteConfig.maxPendingOrdersPerIp);
+      const [ipPendingRows] = await conn.query<RowDataPacket[]>(
+        `SELECT order_no
+         FROM orders
+         WHERE client_ip = ? AND status = 'pending_payment' AND expires_at > NOW()
+         ORDER BY created_at DESC`,
+        [input.clientIp]
+      );
+      if (ipPendingRows.length >= ipCap) {
+        throw new OrderError(
+          429,
+          'TOO_MANY_PENDING_ORDERS',
+          `当前网络存在 ${ipPendingRows.length} 笔未支付锁库订单（上限 ${ipCap} 笔），请先完成支付或等待/取消后再下新单`,
+          {
+            activePendingCount: ipPendingRows.length,
+            maxAllowed: ipCap,
+            existingOrderNos: ipPendingRows.map((r) => String(r.order_no)),
+          }
+        );
+      }
+    }
+
     const [prodRows] = await conn.query<RowDataPacket[]>(
-      `SELECT id, sku_code, name, price_cents, stock_count, max_per_order, status, product_type
+      `SELECT id, sku_code, name, price_cents, stock_count, max_per_order, status, product_type, tier_pricing_json
        FROM products
        WHERE id = ?
        LIMIT 1
@@ -210,6 +288,34 @@ export async function createOrder(input: {
       );
     }
 
+    const unitPriceCents = Number(product.price_cents);
+    const tierPricing = parseTierPricingJson(product.tier_pricing_json);
+    const cleanCouponCode = input.couponCode?.trim().toUpperCase() || '';
+
+    let pricing;
+    try {
+      pricing = cleanCouponCode
+        ? await reserveCouponInTx(conn, {
+            couponCode: cleanCouponCode,
+            productId: input.productId,
+            unitPriceCents,
+            quantity: input.quantity,
+            tierPricing,
+          })
+        : calculateOrderPricing({
+            unitPriceCents,
+            quantity: input.quantity,
+            productId: input.productId,
+            tierPricing,
+            coupon: null,
+          });
+    } catch (err) {
+      if (err instanceof MarketingError) {
+        throw new OrderError(err.statusCode, err.code, err.message);
+      }
+      throw err;
+    }
+
     const [keyRows] = await conn.query<RowDataPacket[]>(
       `SELECT id
        FROM card_keys
@@ -241,17 +347,16 @@ export async function createOrder(input: {
     }
 
     const allocatedIds = keyRows.map((k) => Number(k.id));
-    const unitPriceCents = Number(product.price_cents);
-    const totalAmountCents = unitPriceCents * input.quantity;
+    const totalAmountCents = pricing.finalAmountCents;
     const orderNo = generateOrderNo();
 
     const [orderInsert] = await conn.query<ResultSetHeader>(
       `INSERT INTO orders
         (order_no, idempotency_key, user_id, buyer_username_snapshot, contact_email,
          query_secret_hash, product_id, sku_code_snapshot, product_name_snapshot,
-         product_type, unit_price_cents, quantity, total_amount_cents, status, payment_channel,
-         client_ip, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_payment', 'alipay', ?,
+         product_type, unit_price_cents, quantity, original_amount_cents, discount_cents, coupon_code,
+         total_amount_cents, status, payment_channel, client_ip, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_payment', 'alipay', ?,
                DATE_ADD(NOW(), INTERVAL ? MINUTE))`,
       [
         orderNo,
@@ -266,6 +371,9 @@ export async function createOrder(input: {
         productType,
         unitPriceCents,
         input.quantity,
+        pricing.originalAmountCents,
+        pricing.totalDiscountCents,
+        pricing.couponCode,
         totalAmountCents,
         input.clientIp,
         env.ORDER_EXPIRE_MINUTES,
@@ -548,6 +656,10 @@ export async function releasePendingOrderRecord(
     );
 
     await conn.query('UPDATE orders SET status = ? WHERE id = ?', [targetStatus, orderId]);
+
+    if (orderRow.coupon_code) {
+      await releaseCouponInTx(conn, String(orderRow.coupon_code));
+    }
 
     if (unlockRes.affectedRows > 0) {
       await conn.query(

@@ -128,7 +128,7 @@ export function generateEmailVerificationCode(): string {
  */
 export function hashEmailVerificationCode(
   email: string,
-  purpose: 'register' | 'login',
+  purpose: 'register' | 'login' | 'reset_password',
   code: string
 ): string {
   const normalizedEmail = email.trim().toLowerCase();
@@ -144,7 +144,7 @@ export function hashEmailVerificationCode(
  */
 export function verifyEmailVerificationCodeHash(
   email: string,
-  purpose: 'register' | 'login',
+  purpose: 'register' | 'login' | 'reset_password',
   code: string,
   expectedHash: string
 ): boolean {

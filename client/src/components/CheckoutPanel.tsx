@@ -4,9 +4,11 @@ import type {
   AlipayRuntimeStatusDTO,
   AuthUser,
   OrderDTO,
+  OrderPricingPreviewDTO,
   ProductDTO,
 } from '../../../shared/types';
 import { api, ApiError, generateIdempotencyKey } from '../api/client';
+import { useSiteConfig } from '../context/SiteConfigContext';
 import {
   downloadTextFile,
   emailNotificationStatusLabel,
@@ -31,6 +33,7 @@ interface CheckoutPanelProps {
   user: AuthUser | null;
   onOpenAuth: () => void;
   onRefreshCatalog: () => void;
+  onGoPendingOrders?: () => void;
   onMobileClose?: () => void;
   onStepChange?: (step: CheckoutStep) => void;
 }
@@ -40,16 +43,36 @@ export function CheckoutPanel({
   user,
   onOpenAuth,
   onRefreshCatalog,
+  onGoPendingOrders,
   onMobileClose,
   onStepChange,
 }: CheckoutPanelProps) {
+  const { config: siteConfig } = useSiteConfig();
+
   const [quantity, setQuantity] = useState(1);
   const [contactEmail, setContactEmail] = useState(user?.email ?? '');
   const [querySecret, setQuerySecret] = useState('');
 
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCouponCode, setAppliedCouponCode] = useState('');
+  const [pricingPreview, setPricingPreview] = useState<OrderPricingPreviewDTO | null>(null);
+  const [couponBusy, setCouponBusy] = useState(false);
+  const [couponFeedback, setCouponFeedback] = useState<{
+    type: 'ok' | 'error';
+    text: string;
+  } | null>(null);
+
+  const [restockEmail, setRestockEmail] = useState(user?.email ?? '');
+  const [restockBusy, setRestockBusy] = useState(false);
+  const [restockFeedback, setRestockFeedback] = useState<{
+    type: 'ok' | 'error';
+    text: string;
+  } | null>(null);
+
   const [alipayStatus, setAlipayStatus] = useState<AlipayRuntimeStatusDTO | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
 
   const [step, setStep] = useState<CheckoutStep>('form');
@@ -65,6 +88,7 @@ export function CheckoutPanel({
   const isMobile = isMobileBrowser();
   const isWeChat = isWeChatBrowser();
   const willUseMobileApp = isMobile && (alipayStatus?.mobileWapEnabled ?? true);
+  const canCheckout = Boolean(user) || siteConfig.allowGuestCheckout;
 
   useEffect(() => {
     api
@@ -74,10 +98,11 @@ export function CheckoutPanel({
   }, []);
 
   useEffect(() => {
-    if (user?.email && !contactEmail) {
-      setContactEmail(user.email);
+    if (user?.email) {
+      if (!contactEmail) setContactEmail(user.email);
+      if (!restockEmail) setRestockEmail(user.email);
     }
-  }, [user, contactEmail]);
+  }, [user, contactEmail, restockEmail]);
 
   useEffect(() => {
     if (!product) return;
@@ -88,6 +113,57 @@ export function CheckoutPanel({
       setQuantity(maxAllowed);
     }
   }, [product?.id, product?.stockCount, product?.maxPerOrder, quantity]);
+
+  // Reset restock/coupon feedback when switching SKU
+  useEffect(() => {
+    setRestockFeedback(null);
+    setCouponFeedback(null);
+    setErrorMsg(null);
+    setErrorCode(null);
+  }, [product?.id]);
+
+  // Keep live pricing preview synced with quantity, tier pricing, and applied coupon
+  useEffect(() => {
+    if (!product || product.stockCount <= 0 || step !== 'form') {
+      setPricingPreview(null);
+      return;
+    }
+
+    let cancelled = false;
+    const hasTiers = Boolean(product.tierPricing && product.tierPricing.length > 0);
+    if (!hasTiers && !appliedCouponCode) {
+      setPricingPreview(null);
+      return;
+    }
+
+    api
+      .previewOrderPricing({
+        productId: product.id,
+        quantity,
+        couponCode: appliedCouponCode || undefined,
+      })
+      .then((res) => {
+        if (!cancelled) {
+          setPricingPreview(res.pricing);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          if (appliedCouponCode) {
+            setAppliedCouponCode('');
+            setCouponFeedback({
+              type: 'error',
+              text: err instanceof ApiError ? err.message : '当前优惠码已不满足使用条件',
+            });
+          }
+          setPricingPreview(null);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [product?.id, product?.stockCount, product?.tierPricing, quantity, appliedCouponCode, step]);
 
   useEffect(() => {
     onStepChange?.(step);
@@ -125,6 +201,7 @@ export function CheckoutPanel({
           setActiveOrder(res.order);
           setStep('delivered');
           setErrorMsg(null);
+          setErrorCode(null);
           setNoticeMsg(res.message);
           setWechatGuide(null);
           onRefreshCatalog();
@@ -183,13 +260,74 @@ export function CheckoutPanel({
   const isSoldOut = product.stockCount <= 0;
   const isAccount = product.productType === 'account';
   const unitLabel = productTypeUnit(product.productType);
-  const totalCents = product.priceCents * quantity;
+  const rawSubtotalCents = product.priceCents * quantity;
+  const totalCents = pricingPreview ? pricingPreview.finalAmountCents : rawSubtotalCents;
+  const totalDiscountCents = pricingPreview ? pricingPreview.totalDiscountCents : 0;
+  const tierRules = product.tierPricing ?? [];
+  const usageUrl = siteConfig.cardKeyUsageUrl || CARD_KEY_USAGE_URL;
 
   const resetToForm = () => {
     setStep('form');
     setActiveOrder(null);
     setErrorMsg(null);
+    setErrorCode(null);
     setNoticeMsg(null);
+  };
+
+  const handleApplyCoupon = async () => {
+    const code = couponInput.trim().toUpperCase();
+    setCouponFeedback(null);
+    if (!code) {
+      setAppliedCouponCode('');
+      return;
+    }
+    setCouponBusy(true);
+    try {
+      const res = await api.previewOrderPricing({
+        productId: product.id,
+        quantity,
+        couponCode: code,
+      });
+      setAppliedCouponCode(res.pricing.couponCode ?? code);
+      setCouponInput(res.pricing.couponCode ?? code);
+      setPricingPreview(res.pricing);
+      setCouponFeedback({
+        type: 'ok',
+        text: `已使用优惠码 ${res.pricing.couponCode}（${res.pricing.couponName ?? '优惠'}），立减 ${formatYuan(res.pricing.couponDiscountCents)}`,
+      });
+    } catch (err) {
+      setAppliedCouponCode('');
+      setCouponFeedback({
+        type: 'error',
+        text: err instanceof ApiError ? err.message : '优惠码核验失败',
+      });
+    } finally {
+      setCouponBusy(false);
+    }
+  };
+
+  const handleClearCoupon = () => {
+    setCouponInput('');
+    setAppliedCouponCode('');
+    setCouponFeedback(null);
+  };
+
+  const handleSubscribeRestock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!restockEmail.trim() || restockBusy) return;
+    setRestockBusy(true);
+    setRestockFeedback(null);
+    try {
+      const res = await api.subscribeProductRestock(product.id, restockEmail.trim());
+      setRestockFeedback({ type: 'ok', text: res.message });
+    } catch (err) {
+      setRestockFeedback({
+        type: 'error',
+        text: err instanceof ApiError ? err.message : '登记到货提醒失败，请稍后重试',
+      });
+    } finally {
+      setRestockBusy(false);
+    }
   };
 
   const launchAlipayCashier = async (orderNo: string, amountCents?: number) => {
@@ -215,13 +353,20 @@ export function CheckoutPanel({
 
   const handleCreateOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) {
+    if (!canCheckout) {
       onOpenAuth();
       return;
     }
     if (isSoldOut || submitting) return;
 
+    if (!user && querySecret.trim().length < 4) {
+      setErrorMsg('游客快捷下单需设置 4–32 位查单提取密码，以便后续在「查单提取」取回卡密');
+      setErrorCode('GUEST_QUERY_SECRET_REQUIRED');
+      return;
+    }
+
     setErrorMsg(null);
+    setErrorCode(null);
     setNoticeMsg(null);
     setSubmitting(true);
 
@@ -232,7 +377,8 @@ export function CheckoutPanel({
           productId: product.id,
           quantity,
           contactEmail: contactEmail.trim(),
-          querySecret: querySecret.trim(),
+          ...(querySecret.trim() ? { querySecret: querySecret.trim() } : {}),
+          ...(appliedCouponCode ? { couponCode: appliedCouponCode } : {}),
           paymentChannel: 'alipay',
         },
         idemKey
@@ -266,6 +412,7 @@ export function CheckoutPanel({
     } catch (err) {
       if (err instanceof ApiError) {
         setErrorMsg(err.message);
+        setErrorCode(err.code);
         if (err.status === 409) {
           onRefreshCatalog();
         }
@@ -357,8 +504,11 @@ export function CheckoutPanel({
       `支付宝交易号: ${activeOrder.paymentTradeNo ?? ''}`,
       `商品: ${activeOrder.productName} (${activeOrder.skuCode})`,
       `数量: ${activeOrder.quantity} ${productTypeUnit(activeOrder.productType)} | 实付: ${formatYuan(activeOrder.totalAmountCents)}`,
+      ...(activeOrder.discountCents && activeOrder.discountCents > 0
+        ? [`已优惠: -${formatYuan(activeOrder.discountCents)}${activeOrder.couponCode ? ` (优惠码 ${activeOrder.couponCode})` : ''}`]
+        : []),
       `发货时间: ${formatTime(activeOrder.deliveredAt)}`,
-      ...(!isAcc ? [`卡密使用地址: ${CARD_KEY_USAGE_URL}`] : []),
+      ...(!isAcc ? [`卡密使用地址: ${usageUrl}`] : []),
       `----------------------------------------`,
       ...activeOrder.deliveredKeys.map((k, idx) => `${idx + 1}. ${k.keyCode}`),
     ];
@@ -413,7 +563,20 @@ export function CheckoutPanel({
             <div className="kv-checkout-fields">
               {errorMsg && (
                 <div className="kv-alert kv-alert-error" role="alert">
-                  {errorMsg}
+                  <div>{errorMsg}</div>
+                  {errorCode === 'TOO_MANY_PENDING_ORDERS' && user && onGoPendingOrders && (
+                    <button
+                      type="button"
+                      className="kv-btn kv-btn-subtle kv-btn-sm"
+                      style={{ marginTop: 8 }}
+                      onClick={() => {
+                        onMobileClose?.();
+                        onGoPendingOrders();
+                      }}
+                    >
+                      前往待支付订单处理 →
+                    </button>
+                  )}
                 </div>
               )}
               {noticeMsg && <div className="kv-alert kv-alert-ok">{noticeMsg}</div>}
@@ -463,15 +626,64 @@ export function CheckoutPanel({
               </div>
 
               {isSoldOut ? (
-                <div className="kv-alert kv-alert-error">
-                  该规格当前可用余额为 <strong>0 {unitLabel}</strong>，系统已自动锁定下单入口。请选择其他有现货规格，待补货后页面将自动解锁。
+                <div className="kv-restock-box">
+                  <div className="kv-alert kv-alert-error">
+                    该规格当前可用余额为 <strong>0 {unitLabel}</strong>，系统已暂停下单。登记邮箱后，管理员一旦补货系统将第一时间发信通知您。
+                  </div>
+
+                  {restockFeedback && (
+                    <div
+                      className={`kv-alert ${restockFeedback.type === 'ok' ? 'kv-alert-ok' : 'kv-alert-error'}`}
+                    >
+                      {restockFeedback.text}
+                    </div>
+                  )}
+
+                  <div className="kv-field">
+                    <label className="kv-label" htmlFor="restock-notify-email">
+                      到货自动通知邮箱
+                    </label>
+                    <div className="kv-code-row">
+                      <input
+                        id="restock-notify-email"
+                        className="kv-input"
+                        style={{ height: 36 }}
+                        type="email"
+                        placeholder="name@example.com"
+                        value={restockEmail}
+                        onChange={(e) => setRestockEmail(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="kv-btn kv-btn-primary kv-btn-sm"
+                        style={{ flexShrink: 0, height: 36 }}
+                        disabled={restockBusy || !restockEmail.trim()}
+                        onClick={(e) => void handleSubscribeRestock(e)}
+                      >
+                        {restockBusy ? '登记中...' : '到货提醒'}
+                      </button>
+                    </div>
+                  </div>
                 </div>
-              ) : !user ? (
+              ) : !canCheckout ? (
                 <div className="kv-alert kv-alert-warn">
                   购买卡密需先使用账号密码登录。登录后即可下单支付，并在顶部「订单管理」实时查看 5 分钟取消倒计时与已发放卡密。
                 </div>
               ) : (
                 <>
+                  {!user && siteConfig.allowGuestCheckout && (
+                    <div className="kv-guest-banner">
+                      <span>游客快捷下单模式：付款后卡密将自动展示并发送至下方邮箱。</span>
+                      <button
+                        type="button"
+                        className="kv-link-btn"
+                        onClick={onOpenAuth}
+                      >
+                        登录账号同步管理 →
+                      </button>
+                    </div>
+                  )}
+
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                     <div>
                       <div className="kv-label">购买数量</div>
@@ -512,6 +724,30 @@ export function CheckoutPanel({
                     </div>
                   </div>
 
+                  {tierRules.length > 0 && (
+                    <div className="kv-tier-box">
+                      <span className="kv-tier-box-title">多件阶梯折扣</span>
+                      <div className="kv-tier-pill-row">
+                        {tierRules.map((rule) => {
+                          const active = pricingPreview?.appliedTierRule?.minQty === rule.minQty;
+                          const canReach = rule.minQty <= maxAllowed;
+                          return (
+                            <button
+                              key={rule.minQty}
+                              type="button"
+                              disabled={!canReach}
+                              className={`kv-tier-pill kv-tier-pill-btn mono ${active ? 'is-active' : ''}`}
+                              onClick={() => setQuantity(rule.minQty)}
+                              title={canReach ? `点击选满 ${rule.minQty} ${unitLabel}` : '当前可用库存不足该档位'}
+                            >
+                              满 {rule.minQty} {unitLabel} {(rule.discountPercent / 10).toFixed(rule.discountPercent % 10 === 0 ? 0 : 1)} 折
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="kv-checkout-input-row">
                     <div className="kv-field">
                       <label className="kv-label" htmlFor="checkout-email">
@@ -531,21 +767,71 @@ export function CheckoutPanel({
 
                     <div className="kv-field">
                       <label className="kv-label" htmlFor="checkout-secret">
-                        查单提取密码（4–32 位）
+                        {user ? '查单提取密码（已登录可留空）' : '查单提取密码（4–32 位必填）'}
                       </label>
                       <input
                         id="checkout-secret"
                         className="kv-input mono"
                         style={{ height: 36 }}
                         type="password"
-                        required
-                        minLength={4}
+                        required={!user}
+                        minLength={user ? undefined : 4}
                         maxLength={32}
-                        placeholder="自助查单提取码"
+                        placeholder={user ? '留空则由账号直接免密提取' : '用于后续自助查单'}
                         value={querySecret}
                         onChange={(e) => setQuerySecret(e.target.value)}
                       />
                     </div>
+                  </div>
+
+                  <div className="kv-field">
+                    <label className="kv-label" htmlFor="checkout-coupon">
+                      优惠码（可选）
+                    </label>
+                    <div className="kv-code-row">
+                      <input
+                        id="checkout-coupon"
+                        className="kv-input mono"
+                        style={{ height: 36, textTransform: 'uppercase' }}
+                        placeholder="输入优惠码享受立减或折扣"
+                        maxLength={40}
+                        value={couponInput}
+                        onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleApplyCoupon();
+                          }
+                        }}
+                      />
+                      {appliedCouponCode ? (
+                        <button
+                          type="button"
+                          className="kv-btn kv-btn-subtle kv-btn-sm"
+                          style={{ height: 36, flexShrink: 0 }}
+                          onClick={handleClearCoupon}
+                        >
+                          移除
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="kv-btn kv-btn-subtle kv-btn-sm"
+                          style={{ height: 36, flexShrink: 0 }}
+                          disabled={couponBusy || !couponInput.trim()}
+                          onClick={() => void handleApplyCoupon()}
+                        >
+                          {couponBusy ? '核验中...' : '核验使用'}
+                        </button>
+                      )}
+                    </div>
+                    {couponFeedback && (
+                      <div
+                        className={`kv-coupon-msg ${couponFeedback.type === 'ok' ? 'is-ok' : 'is-error'}`}
+                      >
+                        {couponFeedback.text}
+                      </div>
+                    )}
                   </div>
 
                   <div
@@ -591,24 +877,37 @@ export function CheckoutPanel({
             </div>
 
             <div className="kv-checkout-footer">
-              {!isSoldOut && user && (
-                <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
-                  <span style={{ fontSize: 13, color: 'var(--kv-ink-muted)' }}>支付宝应付总额</span>
-                  <span
-                    style={{
-                      fontFamily: 'var(--kv-font-display)',
-                      fontVariantNumeric: 'tabular-nums',
-                      fontSize: 24,
-                      fontWeight: 600,
-                      letterSpacing: '-0.025em',
-                    }}
-                  >
-                    {formatYuan(totalCents)}
-                  </span>
+              {!isSoldOut && canCheckout && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {totalDiscountCents > 0 && pricingPreview && (
+                    <div className="kv-discount-breakdown mono">
+                      <span>原价 {formatYuan(pricingPreview.originalAmountCents)}</span>
+                      {pricingPreview.tierDiscountCents > 0 && (
+                        <span>阶梯折 -{formatYuan(pricingPreview.tierDiscountCents)}</span>
+                      )}
+                      {pricingPreview.couponDiscountCents > 0 && (
+                        <span>优惠码 -{formatYuan(pricingPreview.couponDiscountCents)}</span>
+                      )}
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
+                    <span style={{ fontSize: 13, color: 'var(--kv-ink-muted)' }}>支付宝应付总额</span>
+                    <span
+                      style={{
+                        fontFamily: 'var(--kv-font-display)',
+                        fontVariantNumeric: 'tabular-nums',
+                        fontSize: 24,
+                        fontWeight: 600,
+                        letterSpacing: '-0.025em',
+                      }}
+                    >
+                      {formatYuan(totalCents)}
+                    </span>
+                  </div>
                 </div>
               )}
 
-              {!isSoldOut && !user ? (
+              {!isSoldOut && !canCheckout ? (
                 <button
                   type="button"
                   className="kv-btn kv-btn-primary kv-btn-lg"
@@ -668,6 +967,15 @@ export function CheckoutPanel({
                     {activeOrder.productName} × {activeOrder.quantity}
                   </span>
                 </div>
+                {activeOrder.discountCents && activeOrder.discountCents > 0 ? (
+                  <div className="kv-kv-row">
+                    <span className="k">已享优惠</span>
+                    <span className="v mono" style={{ color: 'var(--kv-led-ok)' }}>
+                      -{formatYuan(activeOrder.discountCents)}
+                      {activeOrder.couponCode ? ` (${activeOrder.couponCode})` : ''}
+                    </span>
+                  </div>
+                ) : null}
                 <div className="kv-kv-row">
                   <span className="k">支付宝应付金额</span>
                   <span className="v mono" style={{ fontSize: 18 }}>

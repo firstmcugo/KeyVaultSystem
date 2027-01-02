@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS `products` (
   `max_per_order` INT UNSIGNED NOT NULL DEFAULT 10,
   `status` ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
   `product_type` ENUM('card_key', 'account') NOT NULL DEFAULT 'card_key',
+  `tier_pricing_json` TEXT NULL,
   `version` INT UNSIGNED NOT NULL DEFAULT 0,
   `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -71,6 +72,9 @@ CREATE TABLE IF NOT EXISTS `orders` (
   `product_type` ENUM('card_key', 'account') NOT NULL DEFAULT 'card_key',
   `unit_price_cents` INT UNSIGNED NOT NULL,
   `quantity` INT UNSIGNED NOT NULL,
+  `original_amount_cents` BIGINT UNSIGNED NULL,
+  `discount_cents` BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  `coupon_code` VARCHAR(40) NULL,
   `total_amount_cents` BIGINT UNSIGNED NOT NULL,
   `refunded_amount_cents` BIGINT UNSIGNED NOT NULL DEFAULT 0,
   `status` ENUM('pending_payment', 'paid', 'delivered', 'expired', 'cancelled', 'refunded') NOT NULL DEFAULT 'pending_payment',
@@ -231,10 +235,10 @@ CREATE TABLE IF NOT EXISTS `email_notifications` (
   CONSTRAINT `fk_email_notif_order` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
--- 11. System Settings (Admin-configurable runtime preferences, e.g. restock alert email)
+-- 11. System Settings (Admin-configurable runtime preferences, e.g. site config & restock alert email)
 CREATE TABLE IF NOT EXISTS `system_settings` (
   `setting_key` VARCHAR(64) NOT NULL,
-  `setting_value` VARCHAR(500) NOT NULL DEFAULT '',
+  `setting_value` TEXT NOT NULL,
   `updated_by` VARCHAR(64) NOT NULL DEFAULT 'system',
   `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -296,11 +300,11 @@ CREATE TABLE IF NOT EXISTS `admin_order_notifications` (
   CONSTRAINT `fk_admin_order_notif_order` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
--- 14. Email Verification Codes (OTP for buyer registration & email-code login, anti-spam)
+-- 14. Email Verification Codes (OTP for buyer registration, email-code login & password reset, anti-spam)
 CREATE TABLE IF NOT EXISTS `email_verification_codes` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   `email` VARCHAR(160) NOT NULL,
-  `purpose` ENUM('register', 'login') NOT NULL,
+  `purpose` ENUM('register', 'login', 'reset_password') NOT NULL,
   `code_hash` CHAR(64) NOT NULL,
   `failed_attempts` INT UNSIGNED NOT NULL DEFAULT 0,
   `max_attempts` INT UNSIGNED NOT NULL DEFAULT 5,
@@ -313,4 +317,39 @@ CREATE TABLE IF NOT EXISTS `email_verification_codes` (
   KEY `idx_evc_email_purpose_created` (`email`, `purpose`, `created_at`),
   KEY `idx_evc_expires` (`expires_at`),
   KEY `idx_evc_ip_created` (`client_ip`, `created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- 15. Promotional Coupons (fixed amount or percentage discount, optional SKU scope)
+CREATE TABLE IF NOT EXISTS `coupons` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `code` VARCHAR(40) NOT NULL,
+  `name` VARCHAR(120) NOT NULL DEFAULT '',
+  `discount_type` ENUM('fixed', 'percent') NOT NULL DEFAULT 'fixed',
+  `discount_value` INT UNSIGNED NOT NULL,
+  `min_order_cents` INT UNSIGNED NOT NULL DEFAULT 0,
+  `max_uses` INT UNSIGNED NOT NULL DEFAULT 0,
+  `used_count` INT UNSIGNED NOT NULL DEFAULT 0,
+  `product_id` BIGINT UNSIGNED NULL,
+  `status` ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
+  `expires_at` DATETIME NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_coupons_code` (`code`),
+  KEY `idx_coupons_status_expires` (`status`, `expires_at`),
+  CONSTRAINT `fk_coupons_product` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- 16. Sold-Out Product Restock Notification Subscriptions
+CREATE TABLE IF NOT EXISTS `restock_subscriptions` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `product_id` BIGINT UNSIGNED NOT NULL,
+  `email` VARCHAR(160) NOT NULL,
+  `status` ENUM('pending', 'notified') NOT NULL DEFAULT 'pending',
+  `notified_at` DATETIME NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_restock_sub_prod_status` (`product_id`, `status`),
+  KEY `idx_restock_sub_email` (`email`),
+  CONSTRAINT `fk_restock_sub_product` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

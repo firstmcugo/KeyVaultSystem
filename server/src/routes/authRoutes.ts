@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   attachOptionalUser,
   clearAuthCookie,
+  requireAuth,
   setAuthCookie,
   signSessionToken,
   type AuthenticatedRequest,
@@ -11,8 +12,10 @@ import { createRateLimiter, getClientIp } from '../cache/rateLimiter.js';
 import {
   AuthError,
   authenticateAccount,
+  changeUserPassword,
   loginWithEmailCode,
   registerBuyer,
+  resetPasswordWithEmailCode,
   sendEmailVerificationCode,
 } from '../services/authService.js';
 
@@ -46,7 +49,18 @@ const emailCodeSchema = z
 
 const sendEmailCodeSchema = z.object({
   email: z.string().trim().email('请输入有效邮箱地址').max(160),
-  purpose: z.enum(['register', 'login']),
+  purpose: z.enum(['register', 'login', 'reset_password']),
+});
+
+const resetPasswordSchema = z.object({
+  email: z.string().trim().email('请输入有效邮箱地址').max(160),
+  emailCode: emailCodeSchema,
+  newPassword: z.string().min(8, '新密码长度至少为 8 位').max(128),
+});
+
+const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1, '请输入当前密码').max(128),
+  newPassword: z.string().min(8, '新密码长度至少为 8 位').max(128),
 });
 
 const registerSchema = z.object({
@@ -229,4 +243,62 @@ authRoutes.post('/admin/login', authLimiter, async (req, res, next) => {
 authRoutes.post('/logout', (_req, res) => {
   clearAuthCookie(res);
   res.json({ ok: true });
+});
+
+authRoutes.post('/password/reset', authLimiter, async (req, res, next) => {
+  try {
+    const parsed = resetPasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? '重置密码参数无效',
+      });
+      return;
+    }
+
+    const user = await resetPasswordWithEmailCode({
+      email: parsed.data.email,
+      emailCode: parsed.data.emailCode,
+      newPassword: parsed.data.newPassword,
+      ipAddress: getClientIp(req),
+    });
+
+    const token = signSessionToken(user);
+    setAuthCookie(res, token);
+    res.json({ user, message: '密码已重置并自动登录' });
+  } catch (err) {
+    if (err instanceof AuthError) {
+      sendAuthError(res, err);
+      return;
+    }
+    next(err);
+  }
+});
+
+authRoutes.post('/password/change', authLimiter, requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const parsed = changePasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? '修改密码参数无效',
+      });
+      return;
+    }
+
+    await changeUserPassword({
+      user: req.user!,
+      currentPassword: parsed.data.currentPassword,
+      newPassword: parsed.data.newPassword,
+      ipAddress: getClientIp(req),
+    });
+
+    res.json({ ok: true, message: '账号密码已更新，下次登录请使用新密码' });
+  } catch (err) {
+    if (err instanceof AuthError) {
+      sendAuthError(res, err);
+      return;
+    }
+    next(err);
+  }
 });

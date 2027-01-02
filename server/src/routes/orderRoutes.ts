@@ -22,6 +22,7 @@ import {
   createAlipaySdk,
   loadAlipayRuntimeConfig,
 } from '../services/alipayConfig.js';
+import { MarketingError, previewOrderPricing } from '../services/marketingService.js';
 
 export const orderRoutes = Router();
 
@@ -46,13 +47,21 @@ const createOrderSchema = z.object({
   querySecret: z
     .string()
     .trim()
-    .min(4, '请设置至少 4 位的查单提取密码')
-    .max(32, '查单提取密码最多 32 位'),
+    .max(32, '查单提取密码最多 32 位')
+    .refine((v) => v.length === 0 || v.length >= 4, '提取密码如填写须至少 4 位')
+    .optional(),
+  couponCode: z.string().trim().max(40).optional(),
   paymentChannel: z
     .literal('alipay', {
       errorMap: () => ({ message: '当前交易仅限使用支付宝支付' }),
     })
     .default('alipay'),
+});
+
+const pricingPreviewSchema = z.object({
+  productId: z.coerce.number().int().positive('请选择有效的商品'),
+  quantity: z.coerce.number().int().min(1, '购买数量至少为 1').max(500),
+  couponCode: z.string().trim().max(40).optional(),
 });
 
 const lookupSchema = z
@@ -77,7 +86,28 @@ const lookupSchema = z
     }
   });
 
-orderRoutes.post('/', createOrderLimiter, requireAuth, async (req: AuthenticatedRequest, res, next) => {
+orderRoutes.post('/pricing-preview', lookupLimiter, async (req, res, next) => {
+  try {
+    const parsed = pricingPreviewSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? '计价参数无效',
+      });
+      return;
+    }
+    const pricing = await previewOrderPricing(parsed.data);
+    res.json({ pricing });
+  } catch (err) {
+    if (err instanceof MarketingError) {
+      res.status(err.statusCode).json({ error: err.code, message: err.message });
+      return;
+    }
+    next(err);
+  }
+});
+
+orderRoutes.post('/', createOrderLimiter, attachOptionalUser, async (req: AuthenticatedRequest, res, next) => {
   try {
     const parsed = createOrderSchema.safeParse(req.body);
     if (!parsed.success) {

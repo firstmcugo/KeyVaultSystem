@@ -20,6 +20,8 @@ import {
 import { pool } from '../db/pool.js';
 import { decryptCardKey } from '../security/crypto.js';
 import { recordAuditLog } from './authService.js';
+import { getSiteConfig } from './siteSettingsService.js';
+import { ensureMarketingSchema } from './marketingService.js';
 
 export type OrderEmailEventType = 'order_delivered' | 'order_paid_pending_fulfillment';
 
@@ -56,6 +58,7 @@ export interface OrderEmailPayload {
   deliveredKeys: DeliveredKeyItem[];
   eventType: OrderEmailEventType;
   siteUrl?: string;
+  cardKeyUsageUrl?: string;
 }
 
 export function resolveEmailSiteUrl(siteUrl?: string): string {
@@ -240,8 +243,9 @@ export function buildOrderEmailContent(payload: OrderEmailPayload): RenderedOrde
       textLines.push(`${idx + 1}. ${k.keyCode}  [备注: ${keyConfidentialityRemark}]`);
     });
     if (!isAccount) {
+      const usageUrl = payload.cardKeyUsageUrl?.trim() || CARD_KEY_USAGE_URL;
       textLines.push('');
-      textLines.push(`卡密使用地址：${CARD_KEY_USAGE_URL}`);
+      textLines.push(`卡密使用地址：${usageUrl}`);
     }
     if (payload.deliveryNote) {
       textLines.push(`使用说明：${payload.deliveryNote}`);
@@ -280,7 +284,7 @@ export function buildOrderEmailContent(payload: OrderEmailPayload): RenderedOrde
         ${
           !isAccount
             ? `<div style="margin-top:12px;padding:10px 14px;background:#F0F7FF;border:1px solid #CFE3FA;border-radius:12px;font-size:13px;line-height:1.6;color:#1D1D1F;">
-          <span style="color:#6E6E73;margin-right:6px;">卡密使用地址：</span><a href="${escapeHtml(CARD_KEY_USAGE_URL)}" target="_blank" rel="noopener noreferrer" style="color:#0071E3;font-weight:600;text-decoration:none;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;word-break:break-all;">${escapeHtml(CARD_KEY_USAGE_URL)}</a>
+          <span style="color:#6E6E73;margin-right:6px;">卡密使用地址：</span><a href="${escapeHtml(payload.cardKeyUsageUrl?.trim() || CARD_KEY_USAGE_URL)}" target="_blank" rel="noopener noreferrer" style="color:#0071E3;font-weight:600;text-decoration:none;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;word-break:break-all;">${escapeHtml(payload.cardKeyUsageUrl?.trim() || CARD_KEY_USAGE_URL)}</a>
         </div>`
             : ''
         }
@@ -508,6 +512,8 @@ async function loadOrderPayloadForEmail(
     }));
   }
 
+  const siteCfg = await getSiteConfig().catch(() => null);
+
   return {
     orderNo: String(row.order_no),
     alipayTradeNo: row.payment_trade_no ? String(row.payment_trade_no) : null,
@@ -525,6 +531,7 @@ async function loadOrderPayloadForEmail(
     deliveredKeys,
     eventType,
     siteUrl: resolveEmailSiteUrl(),
+    cardKeyUsageUrl: siteCfg?.cardKeyUsageUrl || CARD_KEY_USAGE_URL,
   };
 }
 
@@ -946,6 +953,7 @@ export type StockoutTriggerReason =
   | 'order_delivered'
   | 'late_pay_stock_shortage'
   | 'card_keys_voided'
+  | 'admin_reissue'
   | 'admin_test';
 
 export interface ProductStockoutEmailPayload {
@@ -1024,6 +1032,8 @@ function stockoutTriggerLabel(reason: string): string {
       return '延迟支付成交后库存不足';
     case 'card_keys_voided':
       return '后台作废卡密后余量归零';
+    case 'admin_reissue':
+      return '售后补发卡密后库存归零';
     case 'admin_test':
       return '管理员后台测试触发';
     default:
@@ -2284,10 +2294,13 @@ export function buildAuthVerificationEmailContent(
   payload: AuthVerificationEmailPayload
 ): RenderedOrderEmail {
   const isRegister = payload.purpose === 'register';
-  const actionLabel = isRegister ? '账号注册' : '邮箱验证码登录';
+  const isReset = payload.purpose === 'reset_password';
+  const actionLabel = isRegister ? '账号注册' : isReset ? '密码重置' : '邮箱验证码登录';
   const subject = isRegister
     ? '[淘淘快递员] 账号注册邮箱验证码'
-    : '[淘淘快递员] 账号登录邮箱验证码';
+    : isReset
+      ? '[淘淘快递员] 账号密码重置邮箱验证码'
+      : '[淘淘快递员] 账号登录邮箱验证码';
 
   const siteBase = resolveEmailSiteUrl(payload.siteUrl);
   const requestedTime = formatDateTimeCn(payload.requestedAt);
@@ -2324,13 +2337,15 @@ export function buildAuthVerificationEmailContent(
     <div style="padding:24px 28px 18px;border-bottom:1px solid #F0F0F2;">
       <div style="font-size:12px;letter-spacing:0.06em;color:#0071E3;font-weight:600;">淘淘快递员 · 账号安全验证</div>
       <h1 style="margin:8px 0 6px;font-size:20px;line-height:1.3;font-weight:600;color:#1D1D1F;">
-        ${isRegister ? '验证您的邮箱以完成账号注册' : '您的邮箱登录验证码'}
+        ${isRegister ? '验证您的邮箱以完成账号注册' : isReset ? '验证您的邮箱以重置登录密码' : '您的邮箱登录验证码'}
       </h1>
       <p style="margin:0;font-size:13.5px;color:#6E6E73;line-height:1.6;">
         ${
           isRegister
             ? '为防止批量创建垃圾账号并保障订单发卡安全，请输入下方验证码完成买家账号注册。'
-            : '您正在使用邮箱验证码登录淘淘快递员账号，请在页面中输入以下一次性验证码。'
+            : isReset
+              ? '您正在重置淘淘快递员账号的登录密码，请输入以下 6 位一次性验证码确认操作。'
+              : '您正在使用邮箱验证码登录淘淘快递员账号，请在页面中输入以下一次性验证码。'
         }
       </p>
     </div>
@@ -2420,4 +2435,90 @@ export async function sendAuthVerificationEmail(
       `验证码邮件发送失败：${sanitizeErrorMessage(err)}`
     );
   }
+}
+
+/**
+ * Notify waiting buyers who subscribed to restock alerts when a sold-out product comes back in stock.
+ */
+export async function sendBuyerRestockBackInStockEmails(productIds: number[]): Promise<number> {
+  if (productIds.length === 0) return 0;
+  const transportBundle = getOrCreateTransport();
+  if (!transportBundle) return 0;
+
+  await ensureMarketingSchema();
+
+  const [subs] = await pool.query<RowDataPacket[]>(
+    `SELECT rs.id, rs.email, p.id AS product_id, p.sku_code, p.name AS product_name,
+            p.price_cents, p.stock_count, p.product_type
+     FROM restock_subscriptions rs
+     INNER JOIN products p ON p.id = rs.product_id
+     WHERE rs.product_id IN (?) AND rs.status = 'pending' AND p.status = 'active' AND p.stock_count > 0
+     ORDER BY rs.id ASC
+     LIMIT 100`,
+    [productIds]
+  );
+
+  if (subs.length === 0) return 0;
+
+  const siteBase = resolveEmailSiteUrl();
+  let notifiedCount = 0;
+
+  for (const sub of subs) {
+    const subId = Number(sub.id);
+    const to = String(sub.email);
+    const productName = String(sub.product_name);
+    const skuCode = String(sub.sku_code);
+    const stockCount = Number(sub.stock_count);
+    const priceText = formatYuanCents(Number(sub.price_cents));
+    const unit = sub.product_type === 'account' ? '个' : '张';
+
+    // Atomically claim row before sending so concurrent broadcasts never double-send
+    const [claim] = await pool.query<ResultSetHeader>(
+      `UPDATE restock_subscriptions SET status = 'notified', notified_at = NOW() WHERE id = ? AND status = 'pending'`,
+      [subId]
+    );
+    if (claim.affectedRows !== 1) continue;
+
+    const subject = `[淘淘快递员] 到货通知：${productName} 已补货（余 ${stockCount} ${unit}）`;
+    const text = [
+      `您好！您关注的商品「${productName}」（${skuCode}）已重新补货上架。`,
+      `当前单价：${priceText}`,
+      `当前可售库存：${stockCount} ${unit}`,
+      `立即前往选购：${siteBase}`,
+    ].join('\n');
+    const html = `
+      <div style="font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC',sans-serif;max-width:540px;margin:0 auto;padding:24px;background:#FFFFFF;border:1px solid #E5E5EA;border-radius:16px;color:#1D1D1F;">
+        <div style="font-size:12px;color:#0071E3;font-weight:600;letter-spacing:0.06em;">淘淘快递员 · 到货提醒</div>
+        <h2 style="margin:8px 0 10px;font-size:18px;font-weight:600;">${escapeHtml(productName)} 已补货上架</h2>
+        <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:#424245;">
+          您此前登记关注的商品现已恢复现货，支持支付宝付款后秒级自动发货。
+        </p>
+        <div style="background:#F5F5F7;border:1px solid #E5E5EA;border-radius:12px;padding:12px 14px;font-size:13.5px;line-height:1.8;">
+          <div>SKU 编码：<strong>${escapeHtml(skuCode)}</strong></div>
+          <div>当前单价：<strong>${escapeHtml(priceText)}</strong></div>
+          <div>当前可售：<strong>${stockCount} ${unit}</strong></div>
+        </div>
+        <div style="margin-top:16px;">
+          <a href="${escapeHtml(siteBase)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:10px 20px;border-radius:10px;background:#0071E3;color:#FFFFFF;text-decoration:none;font-weight:600;font-size:14px;">立即前往选购</a>
+        </div>
+      </div>`;
+
+    try {
+      await transportBundle.transporter.sendMail({
+        from: transportBundle.fromHeader,
+        to,
+        subject,
+        text,
+        html,
+      });
+      notifiedCount += 1;
+    } catch (err) {
+      console.warn(
+        `[RestockNotify] Failed sending back-in-stock email to ${to}:`,
+        sanitizeErrorMessage(err)
+      );
+    }
+  }
+
+  return notifiedCount;
 }

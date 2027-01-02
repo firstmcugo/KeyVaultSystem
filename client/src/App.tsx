@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import type { AuthUser, ProductDTO, StockUpdateEvent } from '../../shared/types';
 import { api, ApiError } from './api/client';
+import { useSiteConfig } from './context/SiteConfigContext';
 import { TopBar, type ActiveRoute } from './components/TopBar';
 import { StockTickerBar } from './components/StockTickerBar';
 import { ProductSpecRow } from './components/ProductSpecRow';
@@ -8,11 +9,15 @@ import { CheckoutPanel, type CheckoutStep } from './components/CheckoutPanel';
 import { OrderLookupView } from './components/OrderLookupView';
 import { OrderManageView, type OrderManageSubTab } from './components/OrderManageView';
 import { AuthModal } from './components/AuthModal';
-import { AdminDashboard } from './components/AdminDashboard';
+import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { AlipayReturnPage } from './components/AlipayReturnPage';
 import { TweaksPanel } from './components/TweaksPanel';
 import { SiteNoticeModal } from './components/SiteNoticeModal';
 import { formatYuan, productTypeUnit } from './utils/format';
+
+const LazyAdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
 import {
   ALIPAY_LAUNCH_CANCELLED_EVENT,
   BEFORE_ALIPAY_NAVIGATE_EVENT,
@@ -85,12 +90,14 @@ function readInitialNavigationState(): { route: PageView; subTab: OrderManageSub
 }
 
 export function App() {
+  const { config: siteConfig, setConfigDirectly } = useSiteConfig();
   const initialNav = useMemo(() => readInitialNavigationState(), []);
   const [route, setRoute] = useState<PageView>(initialNav.route);
   const [orderManageSubTab, setOrderManageSubTab] = useState<OrderManageSubTab>(initialNav.subTab);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [changePwdModalOpen, setChangePwdModalOpen] = useState(false);
   const [siteNoticeOpen, setSiteNoticeOpen] = useState<boolean>(
     () => initialNav.route !== 'alipay_return' && initialNav.route !== 'admin'
   );
@@ -421,6 +428,7 @@ export function App() {
         onNavigate={(next) => navigate(next)}
         user={user}
         onOpenAuth={() => setAuthModalOpen(true)}
+        onOpenChangePassword={user ? () => setChangePwdModalOpen(true) : undefined}
         onLogout={handleLogout}
       />
 
@@ -566,6 +574,7 @@ export function App() {
                       setAuthModalOpen(true);
                     }}
                     onRefreshCatalog={() => void fetchCatalog()}
+                    onGoPendingOrders={() => goOrderManage('pending')}
                     onMobileClose={() => setMobileCheckoutOpen(false)}
                     onStepChange={setCheckoutStep}
                   />
@@ -604,8 +613,8 @@ export function App() {
                       : checkoutStep === 'delivered'
                         ? '查看已发卡密'
                         : selectedSoldOut
-                          ? '查看详情'
-                          : user
+                          ? '到货提醒'
+                          : user || siteConfig.allowGuestCheckout
                             ? '立即下单'
                             : '登录下单'}
                   </button>
@@ -637,7 +646,21 @@ export function App() {
           )}
 
           {route === 'admin' && authChecked && user?.role === 'admin' && (
-            <AdminDashboard admin={user} onCatalogMutated={() => void fetchCatalog()} />
+            <Suspense
+              fallback={
+                <div className="kv-panel">
+                  <div className="kv-panel-body" style={{ color: 'var(--kv-ink-muted)' }}>
+                    正在按需加载运营控制台模块...
+                  </div>
+                </div>
+              }
+            >
+              <LazyAdminDashboard
+                admin={user}
+                onCatalogMutated={() => void fetchCatalog()}
+                onSiteConfigMutated={(next) => setConfigDirectly(next)}
+              />
+            </Suspense>
           )}
         </div>
       </main>
@@ -654,6 +677,10 @@ export function App() {
             }
           }}
         />
+      )}
+
+      {changePwdModalOpen && user && (
+        <ChangePasswordModal onClose={() => setChangePwdModalOpen(false)} />
       )}
 
       <SiteNoticeModal
