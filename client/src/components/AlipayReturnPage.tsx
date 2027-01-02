@@ -14,6 +14,7 @@ import {
   CardKeyUsageBox,
   isOrderPurchaseCompleted,
 } from './CardKeyUsageBox';
+import { SheerIdGuideButton } from './SheerIdVideoModal';
 
 interface AlipayReturnPageProps {
   onGoStore: () => void;
@@ -229,10 +230,12 @@ export function AlipayReturnPage({
                 )}
               </div>
 
-              {result.order.productType === 'card_key' &&
-                (result.businessState === 'PAID' || isOrderPurchaseCompleted(result.order)) && (
+              {(result.businessState === 'PAID' || isOrderPurchaseCompleted(result.order)) &&
+                (result.order.productType === 'card_key' ? (
                   <CardKeyUsageBox />
-                )}
+                ) : (
+                  <SheerIdGuideButton variant="card" />
+                ))}
 
               {result.order.deliveredKeys && result.order.deliveredKeys.length > 0 && (
                 <div>

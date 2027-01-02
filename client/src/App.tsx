@@ -11,6 +11,7 @@ import { AuthModal } from './components/AuthModal';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AlipayReturnPage } from './components/AlipayReturnPage';
 import { TweaksPanel } from './components/TweaksPanel';
+import { SiteNoticeModal } from './components/SiteNoticeModal';
 import { formatYuan, productTypeUnit } from './utils/format';
 import {
   ALIPAY_LAUNCH_CANCELLED_EVENT,
@@ -90,6 +91,9 @@ export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [siteNoticeOpen, setSiteNoticeOpen] = useState<boolean>(
+    () => initialNav.route !== 'alipay_return' && initialNav.route !== 'admin'
+  );
 
   const [products, setProducts] = useState<ProductDTO[]>([]);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
@@ -636,11 +640,17 @@ export function App() {
             setUser(u);
             setAuthModalOpen(false);
             if (u.role === 'admin') {
+              setSiteNoticeOpen(false);
               navigate('admin', u);
             }
           }}
         />
       )}
+
+      <SiteNoticeModal
+        open={siteNoticeOpen && route !== 'admin' && route !== 'alipay_return'}
+        onClose={() => setSiteNoticeOpen(false)}
+      />
 
       <TweaksPanel />
     </div>

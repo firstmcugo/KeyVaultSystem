@@ -20,6 +20,7 @@ import {
   CardKeyUsageBox,
   isOrderPurchaseCompleted,
 } from './CardKeyUsageBox';
+import { SheerIdGuideButton } from './SheerIdVideoModal';
 import { WeChatPayGuideModal } from './WeChatPayGuideModal';
 
 export type OrderManageSubTab = 'completed' | 'pending';
@@ -725,9 +726,12 @@ export function OrderManageView({
                       </div>
                     </div>
 
-                    {ord.productType === 'card_key' && isOrderPurchaseCompleted(ord) && (
-                      <CardKeyUsageBox />
-                    )}
+                    {isOrderPurchaseCompleted(ord) &&
+                      (ord.productType === 'card_key' ? (
+                        <CardKeyUsageBox />
+                      ) : (
+                        <SheerIdGuideButton variant="card" />
+                      ))}
 
                     {ord.deliveredKeys && ord.deliveredKeys.length > 0 && (
                       <div>

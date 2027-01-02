@@ -14,6 +14,7 @@ import {
   CardKeyUsageBox,
   isOrderPurchaseCompleted,
 } from './CardKeyUsageBox';
+import { SheerIdGuideButton } from './SheerIdVideoModal';
 
 interface OrderLookupViewProps {
   user: AuthUser | null;
@@ -256,9 +257,13 @@ export function OrderLookupView({ user }: OrderLookupViewProps) {
                       </div>
                     </div>
 
-                    {foundOrder.productType === 'card_key' && isOrderPurchaseCompleted(foundOrder) && (
+                    {isOrderPurchaseCompleted(foundOrder) && (
                       <div style={{ marginBottom: 12 }}>
-                        <CardKeyUsageBox />
+                        {foundOrder.productType === 'card_key' ? (
+                          <CardKeyUsageBox />
+                        ) : (
+                          <SheerIdGuideButton variant="card" />
+                        )}
                       </div>
                     )}
 
@@ -436,18 +441,30 @@ export function OrderLookupView({ user }: OrderLookupViewProps) {
                                   </a>
                                 </div>
                               )}
+                              {isOrderPurchaseCompleted(ord) && (
+                                <div style={{ marginTop: 4 }}>
+                                  <SheerIdGuideButton variant="table" />
+                                </div>
+                              )}
                             </div>
-                          ) : ord.productType === 'card_key' && isOrderPurchaseCompleted(ord) ? (
-                            <div className="kv-usage-inline" style={{ marginTop: 0, paddingTop: 0, borderTop: 'none' }}>
-                              <span>使用地址：</span>
-                              <a
-                                href={CARD_KEY_USAGE_URL}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="mono kv-usage-link"
-                              >
-                                {CARD_KEY_USAGE_URL}
-                              </a>
+                          ) : isOrderPurchaseCompleted(ord) ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                              {ord.productType === 'card_key' && (
+                                <div className="kv-usage-inline" style={{ marginTop: 0, paddingTop: 0, borderTop: 'none' }}>
+                                  <span>使用地址：</span>
+                                  <a
+                                    href={CARD_KEY_USAGE_URL}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="mono kv-usage-link"
+                                  >
+                                    {CARD_KEY_USAGE_URL}
+                                  </a>
+                                </div>
+                              )}
+                              <div>
+                                <SheerIdGuideButton variant="table" />
+                              </div>
                             </div>
                           ) : (
                             <span style={{ color: 'var(--kv-ink-muted)' }}>—</span>

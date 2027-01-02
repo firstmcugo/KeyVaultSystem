@@ -21,6 +21,7 @@ import {
   launchAlipayPayment,
 } from '../utils/alipayLauncher';
 import { CARD_KEY_USAGE_URL, CardKeyUsageBox } from './CardKeyUsageBox';
+import { SheerIdGuideButton } from './SheerIdVideoModal';
 import { WeChatPayGuideModal } from './WeChatPayGuideModal';
 
 export type CheckoutStep = 'form' | 'pending_payment' | 'delivered';
@@ -766,7 +767,11 @@ export function CheckoutPanel({
                 </div>
               </div>
 
-              {activeOrder.productType === 'card_key' && <CardKeyUsageBox compact />}
+              {activeOrder.productType === 'card_key' ? (
+                <CardKeyUsageBox compact />
+              ) : (
+                <SheerIdGuideButton variant="card" compact />
+              )}
 
               <div>
                 <div className="kv-key-header">

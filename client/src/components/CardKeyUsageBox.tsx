@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { OrderDTO } from '../../../shared/types';
+import { SheerIdGuideButton } from './SheerIdVideoModal';
 
 export const CARD_KEY_USAGE_URL = 'https://www.geminipass.si';
 
@@ -62,6 +63,7 @@ export function CardKeyUsageBox({ compact = false }: CardKeyUsageBoxProps) {
         >
           前往使用
         </a>
+        <SheerIdGuideButton variant="pill" />
       </div>
     </div>
   );

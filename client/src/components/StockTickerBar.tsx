@@ -64,7 +64,7 @@ export function StockTickerBar({
         >
           <div className="kv-metric-label">
             <span className="kv-led kv-led-ok" aria-hidden="true" />
-            <span>在线客服</span>
+            <span>在线售后</span>
           </div>
           <div className="kv-support-cell-row">
             <span className="kv-support-title">Telegram 客服群组</span>
