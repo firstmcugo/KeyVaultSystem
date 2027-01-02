@@ -114,3 +114,45 @@ export function sanitizeSpreadsheetCell(value: string): string {
   }
   return value;
 }
+
+/**
+ * Cryptographically secure 6-digit numeric email verification code.
+ */
+export function generateEmailVerificationCode(): string {
+  return String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+}
+
+/**
+ * Keyed HMAC-SHA256 hash binding verification code strictly to normalized email + purpose.
+ * Plaintext OTP codes are never persisted to the database.
+ */
+export function hashEmailVerificationCode(
+  email: string,
+  purpose: 'register' | 'login',
+  code: string
+): string {
+  const normalizedEmail = email.trim().toLowerCase();
+  const normalizedCode = code.trim();
+  return crypto
+    .createHmac('sha256', HMAC_KEY)
+    .update(`evc|${purpose}|${normalizedEmail}|${normalizedCode}`, 'utf8')
+    .digest('hex');
+}
+
+/**
+ * Constant-time verification of a 6-digit email OTP against a stored HMAC-SHA256 hex digest.
+ */
+export function verifyEmailVerificationCodeHash(
+  email: string,
+  purpose: 'register' | 'login',
+  code: string,
+  expectedHash: string
+): boolean {
+  const actualHash = hashEmailVerificationCode(email, purpose, code);
+  const actualBuf = Buffer.from(actualHash, 'hex');
+  const expectedBuf = Buffer.from(expectedHash, 'hex');
+  if (actualBuf.length === 0 || actualBuf.length !== expectedBuf.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(actualBuf, expectedBuf);
+}

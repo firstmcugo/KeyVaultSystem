@@ -84,6 +84,11 @@ const envSchema = z.object({
   ALIPAY_SELLER_EMAIL: z.string().optional().default(''),
   ALIPAY_RETURN_URL: z.string().optional().default(''),
   ALIPAY_NOTIFY_URL: z.string().optional().default(''),
+  ALIPAY_MOBILE_WAP_ENABLED: z
+    .enum(['true', 'false', ''])
+    .optional()
+    .default('true')
+    .transform((v) => v !== 'false'),
 
   // SMTP Email Delivery (Order Confirmation & Card-Key Delivery)
   EMAIL_SITE_URL: z.string().trim().optional().default('http://taotaoky.duckdns.org'),

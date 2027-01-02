@@ -1,28 +1,45 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { BloomFilter } from '../src/cache/bloomFilter.js';
 import { LocalCacheProvider } from '../src/cache/cacheProvider.js';
 import { CacheGuard } from '../src/cache/cacheGuard.js';
 import {
   decryptCardKey,
   encryptCardKey,
+  generateEmailVerificationCode,
   hashCardKey,
+  hashEmailVerificationCode,
   maskCardKey,
   sanitizeSpreadsheetCell,
   signWebhookPayload,
+  verifyEmailVerificationCodeHash,
   verifyWebhookSignature,
 } from '../src/security/crypto.js';
+import {
+  assertAllowedVerificationEmail,
+  AuthError,
+  isDisposableEmailDomain,
+} from '../src/services/authService.js';
 import { buildExcelTemplateBuffer } from '../src/services/adminService.js';
 import {
   amountEquals,
+  buildAlipayWapQuitUrl,
   centsToYuanText,
   formatAlipayTimestamp,
+  isMobileUserAgent,
   isPaidTradeNotification,
   mapAlipayTradeStatus,
+  resolveAlipayPayChannel,
+  resolveEffectiveReturnUrl,
 } from '../src/services/alipayService.js';
+import { createAlipaySdk } from '../src/services/alipayConfig.js';
 import nodemailer from 'nodemailer';
 import {
   buildAdminOrderPaidEmailContent,
+  buildAuthVerificationEmailContent,
   buildOrderEmailContent,
   buildProductStockoutEmailContent,
   EmailServiceError,
@@ -30,8 +47,10 @@ import {
   getEmailRuntimeStatus,
   parseAdminEmailList,
   resolveEmailSiteUrl,
+  sendAuthVerificationEmail,
+  setEmailTransportForTests,
 } from '../src/services/emailService.js';
-import { isAllowedCorsOrigin } from '../src/app.js';
+import { createApp, isAllowedCorsOrigin } from '../src/app.js';
 
 test('BloomFilter guarantees zero false negatives and rejects unknown penetration probes', () => {
   const bf = new BloomFilter(2000, 0.005);
@@ -501,4 +520,274 @@ test('Admin order-paid email renderer formats delivered, account, and pending-fu
   assert.match(pendingFulfillment.text, /下单买家：游客买家/);
   assert.match(pendingFulfillment.text, /当前剩余库存：0 个（已售罄）/);
   assert.match(pendingFulfillment.html, /请尽快登录后台人工补发或退款/);
+});
+
+test('Email OTP generation, HMAC binding (email + purpose), and disposable-domain filtering prevent spam signups', () => {
+  for (let i = 0; i < 20; i++) {
+    const code = generateEmailVerificationCode();
+    assert.match(code, /^\d{6}$/);
+  }
+
+  const hash = hashEmailVerificationCode('Alice@QQ.com', 'register', '482910');
+  assert.equal(verifyEmailVerificationCodeHash('alice@qq.com', 'register', '482910', hash), true);
+  // Purpose isolation: register OTP cannot be replayed on login
+  assert.equal(verifyEmailVerificationCodeHash('alice@qq.com', 'login', '482910', hash), false);
+  // Email isolation: OTP for alice cannot be used for bob
+  assert.equal(verifyEmailVerificationCodeHash('bob@qq.com', 'register', '482910', hash), false);
+  // Wrong code & malformed digest
+  assert.equal(verifyEmailVerificationCodeHash('alice@qq.com', 'register', '482911', hash), false);
+  assert.equal(verifyEmailVerificationCodeHash('alice@qq.com', 'register', '482910', 'not-hex'), false);
+
+  // Legitimate real email domains allowed and normalized
+  assert.equal(assertAllowedVerificationEmail('  User@QQ.COM  '), 'user@qq.com');
+  assert.equal(assertAllowedVerificationEmail('buyer@163.com'), 'buyer@163.com');
+  assert.equal(assertAllowedVerificationEmail('buyer@gmail.com'), 'buyer@gmail.com');
+
+  // Disposable / throwaway temp-mail domains (including subdomains) blocked
+  assert.equal(isDisposableEmailDomain('mailinator.com'), true);
+  assert.equal(isDisposableEmailDomain('sub.guerrillamail.com'), true);
+  assert.equal(isDisposableEmailDomain('qq.com'), false);
+
+  assert.throws(
+    () => assertAllowedVerificationEmail('spam@mailinator.com'),
+    (err: unknown) => err instanceof AuthError && err.code === 'DISPOSABLE_EMAIL_NOT_ALLOWED'
+  );
+  assert.throws(
+    () => assertAllowedVerificationEmail('bot@sub.yopmail.com'),
+    (err: unknown) => err instanceof AuthError && err.code === 'DISPOSABLE_EMAIL_NOT_ALLOWED'
+  );
+  assert.throws(
+    () => assertAllowedVerificationEmail('junk@linshi-email.com'),
+    (err: unknown) => err instanceof AuthError && err.code === 'DISPOSABLE_EMAIL_NOT_ALLOWED'
+  );
+  assert.throws(
+    () => assertAllowedVerificationEmail('admin@keyvault.local'),
+    (err: unknown) => err instanceof AuthError && err.code === 'INVALID_EMAIL_DOMAIN'
+  );
+  assert.throws(
+    () => assertAllowedVerificationEmail('not-an-email'),
+    (err: unknown) => err instanceof AuthError && err.code === 'INVALID_EMAIL'
+  );
+});
+
+test('Auth verification OTP email renders register/login templates cleanly and sends via nodemailer', async () => {
+  const regMail = buildAuthVerificationEmailContent({
+    email: 'buyer@qq.com',
+    code: '654321',
+    purpose: 'register',
+    expiresInMinutes: 5,
+    requestedAt: '2027-01-02T05:30:00.000Z',
+    clientIp: '203.0.113.8<script>',
+  });
+  assert.match(regMail.subject, /账号注册邮箱验证码/);
+  assert.match(regMail.text, /验证码：654321/);
+  assert.match(regMail.text, /有效期：5 分钟/);
+  assert.match(regMail.html, /654321/);
+  assert.match(regMail.html, /203\.0\.113\.8&lt;script&gt;/);
+  assert.equal(regMail.html.includes('<script>'), false);
+
+  const loginMail = buildAuthVerificationEmailContent({
+    email: 'buyer@qq.com',
+    code: '112233',
+    purpose: 'login',
+    expiresInMinutes: 5,
+    requestedAt: '2027-01-02T05:35:00.000Z',
+  });
+  assert.match(loginMail.subject, /账号登录邮箱验证码/);
+  assert.match(loginMail.text, /邮箱验证码登录/);
+  assert.match(loginMail.html, /112233/);
+
+  const jsonTransport = nodemailer.createTransport({ jsonTransport: true });
+  setEmailTransportForTests(jsonTransport);
+  try {
+    const sent = await sendAuthVerificationEmail({
+      email: 'buyer@qq.com',
+      code: '778899',
+      purpose: 'register',
+      expiresInMinutes: 5,
+      requestedAt: '2027-01-02T05:40:00.000Z',
+      clientIp: '127.0.0.1',
+    });
+    assert.ok(sent.messageId);
+  } finally {
+    setEmailTransportForTests(null);
+  }
+});
+
+test('Auth HTTP routes strictly require 6-digit emailCode on register and email-code login', async () => {
+  const app = createApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const { port } = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${port}`;
+
+    const post = async (endpoint: string, payload: Record<string, unknown>) => {
+      const res = await fetch(`${base}${endpoint}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      return { status: res.status, body: (await res.json()) as { error?: string; message?: string } };
+    };
+
+    // 1. Register missing emailCode -> rejected before touching DB
+    const regNoCode = await post('/api/auth/register', {
+      username: 'spam_bot_01',
+      email: 'spam_bot_01@qq.com',
+      password: 'Password123',
+    });
+    assert.equal(regNoCode.status, 400);
+    assert.equal(regNoCode.body.error, 'VALIDATION_ERROR');
+
+    // 2. Register with non-6-digit emailCode -> rejected
+    const regBadCode = await post('/api/auth/register', {
+      username: 'spam_bot_01',
+      email: 'spam_bot_01@qq.com',
+      emailCode: 'abc123',
+      password: 'Password123',
+    });
+    assert.equal(regBadCode.status, 400);
+    assert.equal(regBadCode.body.error, 'VALIDATION_ERROR');
+
+    // 3. Send code with unsupported purpose -> rejected
+    const sendBadPurpose = await post('/api/auth/email-code/send', {
+      email: 'buyer@qq.com',
+      purpose: 'reset',
+    });
+    assert.equal(sendBadPurpose.status, 400);
+    assert.equal(sendBadPurpose.body.error, 'VALIDATION_ERROR');
+
+    // 4. Email-code login with invalid code length -> rejected
+    const loginBadCode = await post('/api/auth/login/email-code', {
+      email: 'buyer@qq.com',
+      emailCode: '1234',
+    });
+    assert.equal(loginBadCode.status, 400);
+    assert.equal(loginBadCode.body.error, 'VALIDATION_ERROR');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Alipay PC/Mobile channel routing selects alipay.trade.wap.pay on mobile browsers and signs GET/POST payloads', () => {
+  const iphoneUa =
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1';
+  const androidUa =
+    'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
+  const harmonyUa =
+    'Mozilla/5.0 (Phone; OpenHarmony 5.0) AppleWebKit/537.36 (KHTML, like Gecko) ArkWeb/4.1.6.1 Mobile Safari/537.36';
+  const winUa =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36';
+  const macUa =
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_4) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15';
+
+  assert.equal(isMobileUserAgent(iphoneUa), true);
+  assert.equal(isMobileUserAgent(androidUa), true);
+  assert.equal(isMobileUserAgent(harmonyUa), true);
+  assert.equal(isMobileUserAgent(winUa), false);
+  assert.equal(isMobileUserAgent(macUa), false);
+  assert.equal(isMobileUserAgent(undefined), false);
+
+  assert.equal(
+    resolveAlipayPayChannel({ clientType: 'auto', userAgent: iphoneUa, mobileWapEnabled: true }),
+    'wap'
+  );
+  assert.equal(
+    resolveAlipayPayChannel({ clientType: 'auto', userAgent: winUa, mobileWapEnabled: true }),
+    'page'
+  );
+  assert.equal(
+    resolveAlipayPayChannel({ clientType: 'mobile', userAgent: winUa, mobileWapEnabled: true }),
+    'wap'
+  );
+  assert.equal(
+    resolveAlipayPayChannel({ clientType: 'pc', userAgent: iphoneUa, mobileWapEnabled: true }),
+    'page'
+  );
+  assert.equal(
+    resolveAlipayPayChannel({ clientType: 'mobile', userAgent: iphoneUa, mobileWapEnabled: false }),
+    'page'
+  );
+
+  assert.equal(
+    buildAlipayWapQuitUrl('https://taotaoky.duckdns.org/payment/alipay/return'),
+    'https://taotaoky.duckdns.org/manage-orders?tab=pending'
+  );
+
+  // Align return_url / quit_url with trusted caller origin (prevents localhost vs 127.0.0.1 split)
+  assert.equal(
+    resolveEffectiveReturnUrl({
+      configuredReturnUrl: 'http://127.0.0.1:3000/payment/alipay/return',
+      requestOrigin: 'http://localhost:3000',
+      configuredOrigins: 'http://127.0.0.1:3000',
+      nodeEnv: 'development',
+    }),
+    'http://localhost:3000/payment/alipay/return'
+  );
+  // Untrusted origins are strictly ignored (no open-redirect risk)
+  assert.equal(
+    resolveEffectiveReturnUrl({
+      configuredReturnUrl: 'https://taotaoky.duckdns.org/payment/alipay/return',
+      requestOrigin: 'https://evil.example.com',
+      configuredOrigins: 'https://taotaoky.duckdns.org',
+      nodeEnv: 'production',
+    }),
+    'https://taotaoky.duckdns.org/payment/alipay/return'
+  );
+
+  // Verify real AlipaySdk RSA2 signing for alipay.trade.wap.pay (both GET URL and POST form)
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const rawPriv = privateKey
+    .export({ type: 'pkcs1', format: 'pem' })
+    .toString()
+    .replace(/-----[A-Z ]+-----/g, '')
+    .replace(/\s+/g, '');
+  const rawPub = publicKey
+    .export({ type: 'spki', format: 'pem' })
+    .toString()
+    .replace(/-----[A-Z ]+-----/g, '')
+    .replace(/\s+/g, '');
+
+  const sdk = createAlipaySdk({
+    mode: 'production',
+    source: 'env',
+    appId: '2021000000000001',
+    privateKey: rawPriv,
+    keyType: 'PKCS1',
+    alipayPublicKey: rawPub,
+    gateway: 'https://openapi.alipay.com/gateway.do',
+    returnUrl: 'https://taotaoky.duckdns.org/payment/alipay/return',
+  });
+
+  const wapOptions = {
+    returnUrl: 'https://taotaoky.duckdns.org/payment/alipay/return',
+    bizContent: {
+      out_trade_no: 'KV20270102-WAPTEST1',
+      total_amount: '19.90',
+      subject: '测试商品 x1',
+      product_code: 'QUICK_WAP_WAY',
+      quit_url: 'https://taotaoky.duckdns.org/manage-orders?tab=pending',
+      time_expire: '2027-01-02 15:00:00',
+    },
+  };
+
+  const wapUrl = sdk.pageExec('alipay.trade.wap.pay', 'GET', wapOptions);
+  assert.ok(wapUrl.startsWith('https://openapi.alipay.com/gateway.do?'));
+  const parsedUrl = new URL(wapUrl);
+  assert.equal(parsedUrl.searchParams.get('method'), 'alipay.trade.wap.pay');
+  assert.ok(parsedUrl.searchParams.get('sign'));
+  const bizContentJson = JSON.parse(parsedUrl.searchParams.get('biz_content') || '{}') as Record<
+    string,
+    string
+  >;
+  assert.equal(bizContentJson.product_code, 'QUICK_WAP_WAY');
+  assert.equal(bizContentJson.out_trade_no, 'KV20270102-WAPTEST1');
+  assert.equal(bizContentJson.quit_url, 'https://taotaoky.duckdns.org/manage-orders?tab=pending');
+
+  const wapHtml = sdk.pageExec('alipay.trade.wap.pay', 'POST', wapOptions);
+  assert.match(wapHtml, /<form /);
+  assert.match(wapHtml, /alipay\.trade\.wap\.pay/);
+  assert.match(wapHtml, /QUICK_WAP_WAY/);
 });

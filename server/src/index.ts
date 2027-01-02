@@ -4,6 +4,7 @@ import { createCacheProvider } from './cache/cacheProvider.js';
 import { cacheGuard } from './cache/cacheGuard.js';
 import { sseHub } from './realtime/sseHub.js';
 import { checkDbHealth, pool } from './db/pool.js';
+import { ensureEmailVerificationCodesTable } from './services/authService.js';
 import { ensureProductTypeSchema, warmUpBloomFilter } from './services/catalogService.js';
 import {
   ensureAdminOrderNotificationsTable,
@@ -26,6 +27,7 @@ async function bootstrap() {
       await ensureEmailNotificationsTable();
       await ensureStockoutAlertTables();
       await ensureAdminOrderNotificationsTable();
+      await ensureEmailVerificationCodesTable();
       await ensureProductTypeSchema();
       const warmed = await warmUpBloomFilter();
       console.log(

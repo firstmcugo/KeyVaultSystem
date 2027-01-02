@@ -1465,6 +1465,170 @@ a {
   -webkit-overflow-scrolling: touch;
 }
 
+.kv-auth-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--kv-ground-recessed);
+}
+
+.kv-auth-tab {
+  height: 32px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--kv-ink-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--kv-duration-fast) var(--kv-ease),
+    color var(--kv-duration-fast) var(--kv-ease),
+    box-shadow var(--kv-duration-fast) var(--kv-ease);
+}
+
+.kv-auth-tab:hover {
+  color: var(--kv-ink);
+}
+
+.kv-auth-tab.is-active {
+  background: var(--kv-surface);
+  color: var(--kv-ink);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.kv-auth-hint {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--kv-ink-secondary);
+  background: var(--kv-surface-subtle);
+  border: 1px solid var(--kv-border-subtle);
+  border-radius: var(--kv-radius-control);
+  padding: 8px 12px;
+}
+
+.kv-code-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.kv-code-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 38px;
+  height: auto;
+  font-family: var(--kv-font-mono);
+  letter-spacing: 0.18em;
+  font-weight: 600;
+}
+
+.kv-code-input::placeholder {
+  letter-spacing: normal;
+  font-weight: 400;
+  font-family: var(--kv-font-sans);
+}
+
+.kv-code-send-btn {
+  flex-shrink: 0;
+  min-width: 112px;
+  padding: 0 14px;
+  font-size: 13px;
+}
+
+/* Mobile Alipay WAP Launch Overlay & WeChat External Browser Guide */
+.kv-alipay-launch-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(245, 245, 247, 0.96);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.kv-alipay-launch-card {
+  width: 100%;
+  max-width: 390px;
+  background: var(--kv-surface);
+  border: 1px solid var(--kv-border-subtle);
+  border-radius: var(--kv-radius-panel);
+  box-shadow: var(--kv-shadow-float);
+  padding: 24px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  text-align: center;
+}
+
+.kv-alipay-launch-badge {
+  font-family: var(--kv-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--kv-accent);
+}
+
+.kv-alipay-launch-title {
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--kv-ink);
+}
+
+.kv-alipay-launch-desc {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--kv-ink-secondary);
+  margin-bottom: 4px;
+}
+
+.kv-alipay-launch-card a.kv-btn {
+  text-decoration: none;
+}
+
+.kv-wx-guide-backdrop {
+  flex-direction: column;
+  gap: 14px;
+}
+
+.kv-wx-guide-arrow {
+  position: fixed;
+  top: 12px;
+  right: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 980px;
+  background: rgba(29, 29, 31, 0.9);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+}
+
+.kv-wx-guide-arrow-icon {
+  font-size: 16px;
+  line-height: 1;
+}
+
+.kv-wx-steps {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--kv-ink-secondary);
+}
+
 /* Shared Responsive Layout Helpers (Desktop defaults; adapted in mobile media queries) */
 .kv-lookup-top-panel {
   display: flex;

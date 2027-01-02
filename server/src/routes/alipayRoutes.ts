@@ -31,50 +31,59 @@ const orderActionSchema = z.object({
   querySecret: z.string().trim().max(32).optional(),
 });
 
+const payLaunchSchema = orderActionSchema.extend({
+  clientType: z.enum(['auto', 'pc', 'mobile']).optional(),
+});
+
 // Safe non-sensitive status check (never exposes keys/secrets)
 alipayRoutes.get('/status', (_req, res) => {
   res.json(getPublicAlipayStatus());
 });
 
-// 1. alipay.trade.page.pay -> returns HTML form for browser submission
-alipayRoutes.post(
-  '/page-pay',
-  alipayActionLimiter,
-  attachOptionalUser,
-  async (req: AuthenticatedRequest, res, next) => {
-    try {
-      const parsed = orderActionSchema.safeParse(req.body);
-      if (!parsed.success) {
-        res.status(400).json({
-          error: 'VALIDATION_ERROR',
-          message: parsed.error.issues[0]?.message ?? '订单号参数无效',
-        });
-        return;
-      }
-
-      const result = await createAlipayPagePay({
-        orderNo: parsed.data.orderNo,
-        querySecret: parsed.data.querySecret,
-        user: req.user,
+// 1. Auto-routed Alipay pay launcher:
+//    - Desktop -> alipay.trade.page.pay (POST HTML form)
+//    - Mobile  -> alipay.trade.wap.pay  (GET URL + POST HTML form to trigger Alipay App)
+const handleCreatePay: express.RequestHandler = async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const parsed = payLaunchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? '订单号参数无效',
       });
-      res.json(result);
-    } catch (err) {
-      if (err instanceof OrderError) {
-        res.status(err.statusCode).json({ error: err.code, message: err.message });
-        return;
-      }
-      if (err instanceof AlipayConfigError) {
-        res.status(503).json({ error: err.code, message: err.message });
-        return;
-      }
-      if (err instanceof AlipayServiceError) {
-        res.status(err.statusCode).json({ error: err.code, message: err.message });
-        return;
-      }
-      next(err);
+      return;
     }
+
+    const result = await createAlipayPagePay({
+      orderNo: parsed.data.orderNo,
+      querySecret: parsed.data.querySecret,
+      user: req.user,
+      clientType: parsed.data.clientType,
+      userAgent: req.get('user-agent'),
+      requestOrigin: req.header('origin'),
+      requestProtocol: req.protocol,
+      requestHost: req.get('host'),
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof OrderError) {
+      res.status(err.statusCode).json({ error: err.code, message: err.message });
+      return;
+    }
+    if (err instanceof AlipayConfigError) {
+      res.status(503).json({ error: err.code, message: err.message });
+      return;
+    }
+    if (err instanceof AlipayServiceError) {
+      res.status(err.statusCode).json({ error: err.code, message: err.message });
+      return;
+    }
+    next(err);
   }
-);
+};
+
+alipayRoutes.post('/page-pay', alipayActionLimiter, attachOptionalUser, handleCreatePay);
+alipayRoutes.post('/pay', alipayActionLimiter, attachOptionalUser, handleCreatePay);
 
 // 2. alipay.trade.query -> active trade confirmation & automatic card-key delivery
 alipayRoutes.post(

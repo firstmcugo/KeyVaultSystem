@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
+  AlipayPayLaunchDTO,
   AlipayRuntimeStatusDTO,
   AuthUser,
   OrderDTO,
@@ -13,8 +14,14 @@ import {
   formatYuan,
   productTypeUnit,
 } from '../utils/format';
-import { submitAlipayPaymentHtml } from '../utils/alipayLauncher';
+import {
+  detectAlipayClientType,
+  isMobileBrowser,
+  isWeChatBrowser,
+  launchAlipayPayment,
+} from '../utils/alipayLauncher';
 import { CARD_KEY_USAGE_URL, CardKeyUsageBox } from './CardKeyUsageBox';
+import { WeChatPayGuideModal } from './WeChatPayGuideModal';
 
 export type CheckoutStep = 'form' | 'pending_payment' | 'delivered';
 
@@ -48,6 +55,15 @@ export function CheckoutPanel({
   const [activeOrder, setActiveOrder] = useState<OrderDTO | null>(null);
   const [countdownSec, setCountdownSec] = useState<number>(0);
   const [copiedKeyId, setCopiedKeyId] = useState<number | 'all' | null>(null);
+  const [wechatGuide, setWechatGuide] = useState<{
+    payRes: AlipayPayLaunchDTO;
+    amountCents: number;
+  } | null>(null);
+  const lastAutoSyncAtRef = useRef(0);
+
+  const isMobile = isMobileBrowser();
+  const isWeChat = isWeChatBrowser();
+  const willUseMobileApp = isMobile && (alipayStatus?.mobileWapEnabled ?? true);
 
   useEffect(() => {
     api
@@ -90,6 +106,53 @@ export function CheckoutPanel({
     return () => clearInterval(timer);
   }, [step, activeOrder]);
 
+  // Silently re-query Alipay when buyer switches back to the browser from the mobile Alipay App
+  useEffect(() => {
+    if (step !== 'pending_payment' || !activeOrder) return;
+
+    const silentSyncOnReturn = async () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastAutoSyncAtRef.current < 3000) return;
+      lastAutoSyncAtRef.current = now;
+      try {
+        const res = await api.queryAlipayOrder({
+          orderNo: activeOrder.orderNo,
+          querySecret: querySecret.trim() || undefined,
+        });
+        if (res.businessState === 'PAID') {
+          setActiveOrder(res.order);
+          setStep('delivered');
+          setErrorMsg(null);
+          setNoticeMsg(res.message);
+          setWechatGuide(null);
+          onRefreshCatalog();
+        } else if (res.businessState === 'CLOSED') {
+          setStep('form');
+          setActiveOrder(null);
+          setWechatGuide(null);
+          onRefreshCatalog();
+        }
+      } catch {
+        // Silent background check; user can still click manual verify button
+      }
+    };
+
+    const onVisibility = () => {
+      void silentSyncOnReturn();
+    };
+    const onPageShow = () => {
+      void silentSyncOnReturn();
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pageshow', onPageShow);
+    };
+  }, [step, activeOrder, querySecret, onRefreshCatalog]);
+
   if (!product) {
     return (
       <aside className="kv-panel kv-checkout-panel" aria-label="即时下单终端">
@@ -128,13 +191,25 @@ export function CheckoutPanel({
     setNoticeMsg(null);
   };
 
-  const launchAlipayCashier = async (orderNo: string) => {
+  const launchAlipayCashier = async (orderNo: string, amountCents?: number) => {
     const payRes = await api.createAlipayPagePay({
       orderNo,
       querySecret: querySecret.trim() || undefined,
+      clientType: detectAlipayClientType(),
     });
-    setNoticeMsg('正在为您提交支付宝收银台表单，请在新页面完成付款...');
-    submitAlipayPaymentHtml(payRes.paymentHtml, orderNo);
+    if (isWeChat) {
+      setWechatGuide({ payRes, amountCents: amountCents ?? totalCents });
+      setNoticeMsg(
+        '当前在微信内置浏览器中，无法直接唤起手机支付宝 App，请点击右上角选择「在默认浏览器中打开」完成付款。'
+      );
+      return;
+    }
+    setNoticeMsg(
+      payRes.payChannel === 'wap'
+        ? '正在唤起手机支付宝 App，请完成付款...'
+        : '正在为您提交支付宝收银台表单，请在新页面完成付款...'
+    );
+    launchAlipayPayment(payRes);
   };
 
   const handleCreateOrder = async (e: React.FormEvent) => {
@@ -166,7 +241,7 @@ export function CheckoutPanel({
       onRefreshCatalog();
 
       try {
-        await launchAlipayCashier(res.order.orderNo);
+        await launchAlipayCashier(res.order.orderNo, res.order.totalAmountCents);
       } catch (payErr) {
         // Payment launch failed before redirecting to Alipay -> immediately release locked stock
         let released = false;
@@ -206,7 +281,7 @@ export function CheckoutPanel({
     setErrorMsg(null);
     setSubmitting(true);
     try {
-      await launchAlipayCashier(activeOrder.orderNo);
+      await launchAlipayCashier(activeOrder.orderNo, activeOrder.totalAmountCents);
     } catch (err) {
       setErrorMsg(err instanceof ApiError ? err.message : '拉起支付宝收银台失败');
     } finally {
@@ -494,12 +569,22 @@ export function CheckoutPanel({
                     </div>
                     <span className="mono" style={{ fontSize: 11.5, color: 'var(--kv-ink-muted)' }}>
                       {alipayStatus?.configured
-                        ? alipayStatus.mode === 'sandbox'
-                          ? '仅限支付宝 · 沙箱'
-                          : '仅限支付宝'
+                        ? willUseMobileApp
+                          ? alipayStatus.mode === 'sandbox'
+                            ? '唤起支付宝 App · 沙箱'
+                            : '自动唤起支付宝 App'
+                          : alipayStatus.mode === 'sandbox'
+                            ? '仅限支付宝 · 沙箱'
+                            : '仅限支付宝'
                         : '仅限支付宝 · 待配置'}
                     </span>
                   </div>
+
+                  {isWeChat && (
+                    <div className="kv-alert kv-alert-warn">
+                      检测到当前在微信内置浏览器中，微信会拦截拉起支付宝 App；建议先点右上角 ⋯ 选择「在默认浏览器中打开」后再下单付款。
+                    </div>
+                  )}
                 </>
               )}
             </div>
@@ -539,8 +624,12 @@ export function CheckoutPanel({
                   {isSoldOut
                     ? '库存余额不足，无法下单'
                     : submitting
-                      ? '正在锁库并拉起支付宝收银台...'
-                      : `使用支付宝下单（${formatYuan(totalCents)}）`}
+                      ? willUseMobileApp
+                        ? '正在锁库并唤起手机支付宝 App...'
+                        : '正在锁库并拉起支付宝收银台...'
+                      : willUseMobileApp
+                        ? `拉起支付宝 App 下单（${formatYuan(totalCents)}）`
+                        : `使用支付宝下单（${formatYuan(totalCents)}）`}
                 </button>
               )}
             </div>
@@ -607,7 +696,13 @@ export function CheckoutPanel({
                 disabled={submitting || countdownSec <= 0}
                 onClick={handleRelaunchCashier}
               >
-                {submitting ? '正在生成支付宝支付表单...' : '前往支付宝收银台付款'}
+                {submitting
+                  ? willUseMobileApp
+                    ? '正在唤起手机支付宝 App...'
+                    : '正在生成支付宝支付表单...'
+                  : willUseMobileApp
+                    ? '拉起手机支付宝 App 付款'
+                    : '前往支付宝收银台付款'}
               </button>
 
               <button
@@ -732,6 +827,23 @@ export function CheckoutPanel({
           </div>
         )}
       </div>
+
+      {wechatGuide && (
+        <WeChatPayGuideModal
+          orderNo={wechatGuide.payRes.orderNo}
+          amountCents={wechatGuide.amountCents}
+          onClose={() => setWechatGuide(null)}
+          onVerifyPaid={() => {
+            setWechatGuide(null);
+            void handleQueryAlipayStatus();
+          }}
+          onForceLaunch={() => {
+            const payload = wechatGuide.payRes;
+            setWechatGuide(null);
+            launchAlipayPayment(payload);
+          }}
+        />
+      )}
     </aside>
   );
 }

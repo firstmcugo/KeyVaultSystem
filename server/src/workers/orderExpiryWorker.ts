@@ -1,4 +1,5 @@
 import { expireOverdueOrders, reconcileActivePendingOrders } from '../services/orderService.js';
+import { purgeExpiredEmailVerificationCodes } from '../services/authService.js';
 import {
   tryCloseAlipayTradeOnExpire,
   tryReconcileOrderBeforeExpire,
@@ -11,6 +12,8 @@ import {
 
 let workerTimer: NodeJS.Timeout | null = null;
 let running = false;
+let lastOtpCleanupAt = 0;
+const OTP_CLEANUP_INTERVAL_MS = 10 * 60_000;
 
 export function startOrderExpiryWorker(intervalMs = 10_000): void {
   if (workerTimer) return;
@@ -48,6 +51,15 @@ export function startOrderExpiryWorker(intervalMs = 10_000): void {
         console.log(
           `[EmailWorker] Retried and sent ${retriedStockoutEmails} product stockout restock alert email(s).`
         );
+      }
+
+      const now = Date.now();
+      if (now - lastOtpCleanupAt >= OTP_CLEANUP_INTERVAL_MS) {
+        lastOtpCleanupAt = now;
+        const purgedCodes = await purgeExpiredEmailVerificationCodes();
+        if (purgedCodes > 0) {
+          console.log(`[AuthWorker] Purged ${purgedCodes} expired email verification code(s).`);
+        }
       }
     } catch (err) {
       console.error('[ExpiryWorker] Sweep error:', err instanceof Error ? err.message : err);

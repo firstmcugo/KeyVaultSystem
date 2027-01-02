@@ -2,11 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   amountEquals,
+  buildAlipayWapQuitUrl,
   centsToYuanText,
   expectedSellerMatches,
   formatAlipayTimestamp,
+  isMobileUserAgent,
   isPaidTradeNotification,
   mapAlipayTradeStatus,
+  resolveAlipayPayChannel,
+  resolveEffectiveReturnUrl,
 } from '../server/dist/server/src/services/alipayService.js';
 import {
   AlipayConfigError,
@@ -63,7 +67,57 @@ test('Alipay trade status mapping and async notify classification', () => {
 test('Alipay config loader fails explicitly when credentials are unconfigured without falling back to placeholders', () => {
   const status = getPublicAlipayStatus();
   assert.equal(status.returnUrl.endsWith('/payment/alipay/return'), true);
+  assert.equal(typeof status.mobileWapEnabled, 'boolean');
   if (!status.configured) {
     assert.throws(() => loadAlipayRuntimeConfig(), AlipayConfigError);
   }
+});
+
+test('Alipay mobile WAP channel resolution and quit_url generation', () => {
+  assert.equal(
+    isMobileUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile/15E148'),
+    true
+  );
+  assert.equal(
+    isMobileUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/125.0.0.0'),
+    false
+  );
+  assert.equal(
+    resolveAlipayPayChannel({
+      clientType: 'auto',
+      userAgent: 'Mozilla/5.0 (Linux; Android 14) Mobile Safari/537.36',
+      mobileWapEnabled: true,
+    }),
+    'wap'
+  );
+  assert.equal(
+    resolveAlipayPayChannel({
+      clientType: 'pc',
+      userAgent: 'Mozilla/5.0 (Linux; Android 14) Mobile Safari/537.36',
+      mobileWapEnabled: true,
+    }),
+    'page'
+  );
+  assert.equal(
+    buildAlipayWapQuitUrl('http://localhost:5173/payment/alipay/return'),
+    'http://localhost:5173/manage-orders?tab=pending'
+  );
+  assert.equal(
+    resolveEffectiveReturnUrl({
+      configuredReturnUrl: 'http://127.0.0.1:3000/payment/alipay/return',
+      requestOrigin: 'http://localhost:3000',
+      configuredOrigins: 'http://127.0.0.1:3000',
+      nodeEnv: 'development',
+    }),
+    'http://localhost:3000/payment/alipay/return'
+  );
+  assert.equal(
+    resolveEffectiveReturnUrl({
+      configuredReturnUrl: 'https://taotaoky.duckdns.org/payment/alipay/return',
+      requestOrigin: 'https://evil.com',
+      configuredOrigins: 'https://taotaoky.duckdns.org',
+      nodeEnv: 'production',
+    }),
+    'https://taotaoky.duckdns.org/payment/alipay/return'
+  );
 });

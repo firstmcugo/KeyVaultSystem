@@ -295,3 +295,22 @@ CREATE TABLE IF NOT EXISTS `admin_order_notifications` (
   KEY `idx_admin_order_notif_created` (`created_at`),
   CONSTRAINT `fk_admin_order_notif_order` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- 14. Email Verification Codes (OTP for buyer registration & email-code login, anti-spam)
+CREATE TABLE IF NOT EXISTS `email_verification_codes` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `email` VARCHAR(160) NOT NULL,
+  `purpose` ENUM('register', 'login') NOT NULL,
+  `code_hash` CHAR(64) NOT NULL,
+  `failed_attempts` INT UNSIGNED NOT NULL DEFAULT 0,
+  `max_attempts` INT UNSIGNED NOT NULL DEFAULT 5,
+  `client_ip` VARCHAR(64) NULL,
+  `expires_at` DATETIME NOT NULL,
+  `consumed_at` DATETIME NULL,
+  `invalidated_at` DATETIME NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_evc_email_purpose_created` (`email`, `purpose`, `created_at`),
+  KEY `idx_evc_expires` (`expires_at`),
+  KEY `idx_evc_ip_created` (`client_ip`, `created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

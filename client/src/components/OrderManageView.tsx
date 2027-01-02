@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AuthUser, OrderDTO } from '../../../shared/types';
+import type { AlipayPayLaunchDTO, AuthUser, OrderDTO } from '../../../shared/types';
 import { api, ApiError } from '../api/client';
 import {
   downloadTextFile,
@@ -9,12 +9,18 @@ import {
   orderStatusLabel,
   productTypeUnit,
 } from '../utils/format';
-import { submitAlipayPaymentHtml } from '../utils/alipayLauncher';
+import {
+  detectAlipayClientType,
+  isMobileBrowser,
+  isWeChatBrowser,
+  launchAlipayPayment,
+} from '../utils/alipayLauncher';
 import {
   CARD_KEY_USAGE_URL,
   CardKeyUsageBox,
   isOrderPurchaseCompleted,
 } from './CardKeyUsageBox';
+import { WeChatPayGuideModal } from './WeChatPayGuideModal';
 
 export type OrderManageSubTab = 'completed' | 'pending';
 
@@ -50,11 +56,19 @@ export function OrderManageView({
   const [busyOrderNo, setBusyOrderNo] = useState<string | null>(null);
   const [orderNoticeMap, setOrderNoticeMap] = useState<Record<string, string>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [wechatGuide, setWechatGuide] = useState<{
+    payRes: AlipayPayLaunchDTO;
+    amountCents: number;
+  } | null>(null);
+
+  const isMobile = isMobileBrowser();
+  const isWeChat = isWeChatBrowser();
 
   // Live 1-second clock aligned with backend serverTime to prevent local clock drift
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const expiredTriggeredRef = useRef<Set<string>>(new Set());
+  const lastAutoSyncAtRef = useRef(0);
 
   const loadMyOrders = useCallback(
     async (silent = false) => {
@@ -119,6 +133,64 @@ export function OrderManageView({
     [orders]
   );
 
+  // Silently sync active pending orders when buyer switches back from the mobile Alipay App
+  useEffect(() => {
+    if (!user || pendingOrders.length === 0) return;
+
+    const syncPendingOnVisible = async () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastAutoSyncAtRef.current < 4000) return;
+      lastAutoSyncAtRef.current = now;
+
+      let paidOrderNo: string | null = null;
+      let anyClosed = false;
+      for (const ord of pendingOrders.slice(0, 3)) {
+        try {
+          const res = await api.queryAlipayOrder({ orderNo: ord.orderNo });
+          if (res.businessState === 'PAID') {
+            paidOrderNo = ord.orderNo;
+            break;
+          }
+          if (res.businessState === 'CLOSED') {
+            anyClosed = true;
+          }
+        } catch {
+          // Ignore transient query errors during background sync
+        }
+      }
+
+      if (paidOrderNo) {
+        await loadMyOrders(true);
+        onRefreshCatalog();
+        setWechatGuide(null);
+        setBanner({ type: 'ok', text: `[${paidOrderNo}] 已自动核验支付宝付款成功并完成发卡` });
+        onSubTabChange('completed');
+      } else if (anyClosed) {
+        await loadMyOrders(true);
+        onRefreshCatalog();
+      }
+    };
+
+    const onVisibility = () => {
+      void syncPendingOnVisible();
+    };
+    const onPageShow = () => {
+      void syncPendingOnVisible();
+    };
+
+    if (subTab === 'pending') {
+      void syncPendingOnVisible();
+    }
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pageshow', onPageShow);
+    };
+  }, [user, subTab, pendingOrders, loadMyOrders, onRefreshCatalog, onSubTabChange]);
+
   // When a pending order's 5-min countdown hits 00:00, auto-refresh once backend sweeper rolls it back
   useEffect(() => {
     if (!user || pendingOrders.length === 0) return;
@@ -145,17 +217,31 @@ export function OrderManageView({
     };
   }, [user, pendingOrders, nowMs, loadMyOrders, onRefreshCatalog]);
 
-  const handleContinuePay = async (orderNo: string) => {
+  const handleContinuePay = async (ord: OrderDTO) => {
     if (busyOrderNo) return;
     setBanner(null);
-    setBusyOrderNo(orderNo);
+    setBusyOrderNo(ord.orderNo);
     try {
-      const payRes = await api.createAlipayPagePay({ orderNo });
+      const payRes = await api.createAlipayPagePay({
+        orderNo: ord.orderNo,
+        clientType: detectAlipayClientType(),
+      });
+      if (isWeChat) {
+        setWechatGuide({ payRes, amountCents: ord.totalAmountCents });
+        setBanner({
+          type: 'warn',
+          text: `订单 ${ord.orderNo} 处于微信内置浏览器环境，请点击右上角「在默认浏览器中打开」后拉起支付宝 App 付款。`,
+        });
+        return;
+      }
       setBanner({
         type: 'ok',
-        text: `正在为订单 ${orderNo} 跳转至支付宝收银台，请在倒计时结束前完成支付...`,
+        text:
+          payRes.payChannel === 'wap'
+            ? `正在为订单 ${ord.orderNo} 唤起手机支付宝 App，请在倒计时结束前完成支付...`
+            : `正在为订单 ${ord.orderNo} 跳转至支付宝收银台，请在倒计时结束前完成支付...`,
       });
-      submitAlipayPaymentHtml(payRes.paymentHtml, orderNo);
+      launchAlipayPayment(payRes);
     } catch (err) {
       setBanner({
         type: 'error',
@@ -488,9 +574,13 @@ export function OrderManageView({
                         type="button"
                         className="kv-btn kv-btn-primary kv-btn-sm"
                         disabled={isBusy || isExpiredNow}
-                        onClick={() => void handleContinuePay(ord.orderNo)}
+                        onClick={() => void handleContinuePay(ord)}
                       >
-                        {isBusy ? '处理中...' : '继续前往支付宝付款'}
+                        {isBusy
+                          ? '处理中...'
+                          : isMobile
+                            ? '拉起支付宝 App 付款'
+                            : '继续前往支付宝付款'}
                       </button>
                       <button
                         type="button"
@@ -692,6 +782,24 @@ export function OrderManageView({
             )}
           </div>
         </section>
+      )}
+
+      {wechatGuide && (
+        <WeChatPayGuideModal
+          orderNo={wechatGuide.payRes.orderNo}
+          amountCents={wechatGuide.amountCents}
+          onClose={() => setWechatGuide(null)}
+          onVerifyPaid={() => {
+            const targetOrderNo = wechatGuide.payRes.orderNo;
+            setWechatGuide(null);
+            void handleSyncPayStatus(targetOrderNo);
+          }}
+          onForceLaunch={() => {
+            const payload = wechatGuide.payRes;
+            setWechatGuide(null);
+            launchAlipayPayment(payload);
+          }}
+        />
       )}
     </div>
   );

@@ -351,6 +351,7 @@ export function createAlipaySdk(config: AlipayRuntimeConfig): AlipaySdk {
 export function getPublicAlipayStatus(): AlipayRuntimeStatusDTO {
   const returnUrl = getDefaultReturnUrl();
   const hasNotifyUrl = env.ALIPAY_NOTIFY_URL.trim().length > 0;
+  const mobileWapEnabled = env.ALIPAY_MOBILE_WAP_ENABLED;
   try {
     const cfg = loadAlipayRuntimeConfig();
     return {
@@ -359,6 +360,7 @@ export function getPublicAlipayStatus(): AlipayRuntimeStatusDTO {
       source: cfg.source,
       returnUrl: cfg.returnUrl,
       hasNotifyUrl: Boolean(cfg.notifyUrl),
+      mobileWapEnabled,
     };
   } catch (err) {
     return {
@@ -367,6 +369,7 @@ export function getPublicAlipayStatus(): AlipayRuntimeStatusDTO {
       source: 'unconfigured',
       returnUrl,
       hasNotifyUrl,
+      mobileWapEnabled,
       missingMessage: err instanceof Error ? err.message : '支付宝配置尚未就绪',
     };
   }

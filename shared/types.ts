@@ -1,4 +1,5 @@
 export type UserRole = 'user' | 'admin';
+export type EmailVerificationPurpose = 'register' | 'login';
 export type ProductStatus = 'active' | 'inactive';
 export type ProductType = 'card_key' | 'account';
 export type CardKeyStatus = 'available' | 'locked' | 'sold' | 'void';
@@ -11,6 +12,8 @@ export type OrderStatus =
   | 'refunded';
 
 export type AlipayTradeBusinessState = 'PAID' | 'PENDING_PAYMENT' | 'CLOSED' | 'UNKNOWN';
+export type AlipayPayChannel = 'page' | 'wap';
+export type AlipayClientHint = 'auto' | 'pc' | 'mobile';
 export type EmailNotificationStatus = 'pending' | 'sent' | 'failed' | 'skipped_unconfigured';
 
 export interface OrderEmailNotificationDTO {
@@ -78,6 +81,15 @@ export interface AuthUser {
   username: string;
   email: string | null;
   role: UserRole;
+}
+
+export interface SendEmailCodeResponseDTO {
+  ok: true;
+  email: string;
+  purpose: EmailVerificationPurpose;
+  expiresInSeconds: number;
+  cooldownSeconds: number;
+  message: string;
 }
 
 export interface ProductDTO {
@@ -152,7 +164,18 @@ export interface AlipayRuntimeStatusDTO {
   source: 'sandbox_json' | 'env' | 'unconfigured';
   returnUrl: string;
   hasNotifyUrl: boolean;
+  mobileWapEnabled: boolean;
   missingMessage?: string;
+}
+
+export interface AlipayPayLaunchDTO {
+  orderNo: string;
+  payChannel: AlipayPayChannel;
+  paymentHtml: string;
+  paymentUrl?: string;
+  returnUrl: string;
+  quitUrl?: string;
+  mode: 'sandbox' | 'production';
 }
 
 export interface AlipayQueryResultDTO {

@@ -7,6 +7,7 @@ import type {
   DeliveredKeyItem,
   EmailNotificationStatus,
   EmailRuntimeStatusDTO,
+  EmailVerificationPurpose,
   OrderDTO,
   OrderEmailNotificationDTO,
   StockoutNotificationRecordDTO,
@@ -2264,4 +2265,159 @@ export async function retryPendingAdminOrderEmails(): Promise<number> {
     }
   }
   return sentCount;
+}
+
+export interface AuthVerificationEmailPayload {
+  email: string;
+  code: string;
+  purpose: EmailVerificationPurpose;
+  expiresInMinutes: number;
+  requestedAt: string;
+  clientIp?: string | null;
+  siteUrl?: string;
+}
+
+/**
+ * Pure, testable email renderer for buyer registration & email-code login verification OTPs.
+ */
+export function buildAuthVerificationEmailContent(
+  payload: AuthVerificationEmailPayload
+): RenderedOrderEmail {
+  const isRegister = payload.purpose === 'register';
+  const actionLabel = isRegister ? '账号注册' : '邮箱验证码登录';
+  const subject = isRegister
+    ? '[淘淘快递员] 账号注册邮箱验证码'
+    : '[淘淘快递员] 账号登录邮箱验证码';
+
+  const siteBase = resolveEmailSiteUrl(payload.siteUrl);
+  const requestedTime = formatDateTimeCn(payload.requestedAt);
+  const cleanIp = payload.clientIp?.trim() || null;
+
+  const textLines: string[] = [
+    `您好，您正在 淘淘快递员 进行「${actionLabel}」操作，请使用以下 6 位邮箱验证码完成身份校验：`,
+    '',
+    '========== 邮箱验证码 ==========',
+    `验证码：${payload.code}`,
+    `有效期：${payload.expiresInMinutes} 分钟（仅限本次${actionLabel}单次使用）`,
+    `目标邮箱：${payload.email}`,
+    `请求时间：${requestedTime}`,
+    ...(cleanIp ? [`请求来源 IP：${cleanIp}`] : []),
+    '',
+    '安全提示：请勿将验证码泄露给任何人。如非本人操作，请直接忽略本邮件。',
+    `官网地址：${siteBase}`,
+  ];
+
+  const rowStyle =
+    'padding:8px 0;border-bottom:1px solid #F0F0F2;font-size:13px;vertical-align:top;';
+  const labelStyle = `${rowStyle}color:#86868B;width:116px;`;
+  const monoValStyle = `${rowStyle}color:#1D1D1F;font-weight:500;text-align:right;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;`;
+
+  const html = `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0" />
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:24px 12px;background-color:#F5F5F7;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC','Microsoft YaHei',sans-serif;color:#1D1D1F;">
+  <div style="max-width:560px;margin:0 auto;background:#FFFFFF;border:1px solid #E5E5EA;border-radius:18px;overflow:hidden;box-shadow:0 6px 24px rgba(0,0,0,0.05);">
+    <div style="padding:24px 28px 18px;border-bottom:1px solid #F0F0F2;">
+      <div style="font-size:12px;letter-spacing:0.06em;color:#0071E3;font-weight:600;">淘淘快递员 · 账号安全验证</div>
+      <h1 style="margin:8px 0 6px;font-size:20px;line-height:1.3;font-weight:600;color:#1D1D1F;">
+        ${isRegister ? '验证您的邮箱以完成账号注册' : '您的邮箱登录验证码'}
+      </h1>
+      <p style="margin:0;font-size:13.5px;color:#6E6E73;line-height:1.6;">
+        ${
+          isRegister
+            ? '为防止批量创建垃圾账号并保障订单发卡安全，请输入下方验证码完成买家账号注册。'
+            : '您正在使用邮箱验证码登录淘淘快递员账号，请在页面中输入以下一次性验证码。'
+        }
+      </p>
+    </div>
+
+    <div style="padding:22px 28px 26px;">
+      <div style="background:#F5F5F7;border:1px solid #E5E5EA;border-radius:14px;padding:18px 16px;text-align:center;">
+        <div style="font-size:12px;color:#6E6E73;margin-bottom:8px;">一次性 6 位数字验证码（${payload.expiresInMinutes} 分钟内有效）</div>
+        <div style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:32px;font-weight:700;letter-spacing:8px;color:#0071E3;padding-left:8px;">
+          ${escapeHtml(payload.code)}
+        </div>
+      </div>
+
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;margin-top:18px;">
+        <tr>
+          <td style="${labelStyle}">验证场景</td>
+          <td style="${rowStyle}color:#1D1D1F;font-weight:500;text-align:right;">${escapeHtml(actionLabel)}</td>
+        </tr>
+        <tr>
+          <td style="${labelStyle}">接收邮箱</td>
+          <td style="${monoValStyle}">${escapeHtml(payload.email)}</td>
+        </tr>
+        <tr>
+          <td style="${labelStyle}${cleanIp ? '' : 'border-bottom:none;'}">请求时间</td>
+          <td style="${monoValStyle}${cleanIp ? '' : 'border-bottom:none;'}">${escapeHtml(requestedTime)}</td>
+        </tr>
+        ${
+          cleanIp
+            ? `<tr>
+          <td style="${labelStyle}border-bottom:none;">请求来源 IP</td>
+          <td style="${monoValStyle}border-bottom:none;">${escapeHtml(cleanIp)}</td>
+        </tr>`
+            : ''
+        }
+      </table>
+
+      <div style="margin-top:20px;padding-top:16px;border-top:1px solid #F0F0F2;text-align:center;">
+        <p style="margin:0;font-size:12px;color:#86868B;line-height:1.65;">
+          验证码仅限本次操作单次有效，切勿向他人透露。如非本人发起，请直接忽略本邮件。<br/>
+          官网地址：<a href="${escapeHtml(siteBase)}" target="_blank" rel="noopener noreferrer" style="color:#0071E3;text-decoration:none;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">${escapeHtml(siteBase)}</a>
+        </p>
+      </div>
+    </div>
+  </div>
+</body>
+</html>`;
+
+  return {
+    subject,
+    text: textLines.join('\n'),
+    html,
+  };
+}
+
+/**
+ * Synchronously dispatches an auth verification OTP email via configured SMTP transport.
+ */
+export async function sendAuthVerificationEmail(
+  payload: AuthVerificationEmailPayload
+): Promise<{ messageId: string | null }> {
+  const transportBundle = getOrCreateTransport();
+  if (!transportBundle) {
+    const runtime = getEmailRuntimeStatus();
+    throw new EmailServiceError(
+      503,
+      'EMAIL_SERVICE_UNCONFIGURED',
+      runtime.missingMessage ?? '系统尚未配置 SMTP 发信服务，暂无法发送邮箱验证码，请联系管理员。'
+    );
+  }
+
+  const rendered = buildAuthVerificationEmailContent(payload);
+
+  try {
+    const info = await transportBundle.transporter.sendMail({
+      from: transportBundle.fromHeader,
+      to: payload.email,
+      subject: rendered.subject,
+      text: rendered.text,
+      html: rendered.html,
+    });
+    const messageId =
+      typeof info?.messageId === 'string' ? info.messageId.slice(0, 250) : null;
+    return { messageId };
+  } catch (err) {
+    throw new EmailServiceError(
+      502,
+      'EMAIL_SEND_FAILED',
+      `验证码邮件发送失败：${sanitizeErrorMessage(err)}`
+    );
+  }
 }

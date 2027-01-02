@@ -1,13 +1,18 @@
 import crypto from 'node:crypto';
 import type { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import type {
+  AlipayClientHint,
+  AlipayPayChannel,
+  AlipayPayLaunchDTO,
   AlipayQueryResultDTO,
   AlipayTradeBusinessState,
   AuthUser,
   OrderDTO,
   OrderRefundDTO,
 } from '../../../shared/types.js';
+import { env } from '../config/env.js';
 import { pool, withTransaction } from '../db/pool.js';
+import { isAllowedCorsOrigin } from '../security/origin.js';
 import {
   AlipayConfigError,
   type AlipayRuntimeConfig,
@@ -117,21 +122,85 @@ function buildRefundRequestNo(orderNo: string): string {
   return `RF-${orderNo}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 }
 
+const MOBILE_UA_RE =
+  /Android|iPhone|iPod|HarmonyOS|OpenHarmony|Windows Phone|webOS|BlackBerry|IEMobile|Opera Mini|Mobile/i;
+
+export function isMobileUserAgent(userAgent?: string | null): boolean {
+  if (!userAgent) return false;
+  return MOBILE_UA_RE.test(userAgent);
+}
+
+export function resolveAlipayPayChannel(input: {
+  clientType?: AlipayClientHint;
+  userAgent?: string | null;
+  mobileWapEnabled: boolean;
+}): AlipayPayChannel {
+  if (!input.mobileWapEnabled) return 'page';
+  if (input.clientType === 'pc') return 'page';
+  if (input.clientType === 'mobile') return 'wap';
+  return isMobileUserAgent(input.userAgent) ? 'wap' : 'page';
+}
+
+export function buildAlipayWapQuitUrl(returnUrl: string): string {
+  try {
+    return new URL('/manage-orders?tab=pending', returnUrl).toString();
+  } catch {
+    return returnUrl;
+  }
+}
+
 /**
- * 1. `alipay.trade.page.pay` (Page Jump POST HTML Form)
- * Strictly uses `pageExec('alipay.trade.page.pay', 'POST', requestOptions)`.
+ * Aligns Alipay `return_url` (and derived `quit_url`) with the caller's browser origin when that
+ * origin is strictly trusted by `isAllowedCorsOrigin` (e.g. `localhost:3000` vs `127.0.0.1:3000`
+ * in local dev, or multi-origin deployments), preventing Cookie/sessionStorage splits on return.
+ */
+export function resolveEffectiveReturnUrl(input: {
+  configuredReturnUrl: string;
+  requestOrigin?: string;
+  configuredOrigins: string;
+  nodeEnv: string;
+  requestProtocol?: string;
+  requestHost?: string;
+}): string {
+  const origin = input.requestOrigin?.trim();
+  if (!origin) return input.configuredReturnUrl;
+
+  const allowed = isAllowedCorsOrigin({
+    origin,
+    configuredOrigins: input.configuredOrigins,
+    nodeEnv: input.nodeEnv,
+    requestProtocol: input.requestProtocol,
+    requestHost: input.requestHost,
+  });
+  if (!allowed) return input.configuredReturnUrl;
+
+  try {
+    const base = new URL(input.configuredReturnUrl);
+    const reqOriginUrl = new URL(origin);
+    return `${reqOriginUrl.origin}${base.pathname}${base.search}`;
+  } catch {
+    return input.configuredReturnUrl;
+  }
+}
+
+/**
+ * 1. Alipay Web / Mobile WAP Pay launcher
+ * - Desktop (`page`): calls `alipay.trade.page.pay` (`FAST_INSTANT_TRADE_PAY`) via POST HTML Form.
+ * - Mobile (`wap`): calls `alipay.trade.wap.pay` (`QUICK_WAP_WAY` + `quit_url`), returning both
+ *   signed GET redirect URL (triggers native Alipay App launch cleanly without form-resubmission prompts)
+ *   and POST HTML Form fallback.
  * Includes `returnUrl` by default and conditionally includes `notifyUrl` only when configured.
  */
 export async function createAlipayPagePay(input: {
   orderNo: string;
   querySecret?: string;
   user?: AuthUser;
-}): Promise<{
-  orderNo: string;
-  paymentHtml: string;
-  returnUrl: string;
-  mode: 'sandbox' | 'production';
-}> {
+  clientType?: AlipayClientHint;
+  userAgent?: string | null;
+  requestOrigin?: string;
+  requestProtocol?: string;
+  requestHost?: string;
+}): Promise<AlipayPayLaunchDTO> {
   const normalizedOrderNo = input.orderNo.trim().toUpperCase();
   const [rows] = await pool.query<RowDataPacket[]>(
     'SELECT * FROM orders WHERE order_no = ? LIMIT 1',
@@ -156,25 +225,75 @@ export async function createAlipayPagePay(input: {
 
   const config = loadAlipayRuntimeConfig();
   const alipaySdk = createAlipaySdk(config);
+  const effectiveReturnUrl = resolveEffectiveReturnUrl({
+    configuredReturnUrl: config.returnUrl,
+    requestOrigin: input.requestOrigin,
+    configuredOrigins: env.CLIENT_ORIGIN,
+    nodeEnv: env.NODE_ENV,
+    requestProtocol: input.requestProtocol,
+    requestHost: input.requestHost,
+  });
+  const payChannel = resolveAlipayPayChannel({
+    clientType: input.clientType,
+    userAgent: input.userAgent,
+    mobileWapEnabled: env.ALIPAY_MOBILE_WAP_ENABLED,
+  });
 
   const totalAmountText = centsToYuanText(Number(orderRow.total_amount_cents));
   const subject = `${String(orderRow.product_name_snapshot)} x${Number(orderRow.quantity)}`.slice(
     0,
     120
   );
+  const timeExpire = formatAlipayTimestamp(new Date(orderRow.expires_at));
+
+  if (payChannel === 'wap') {
+    const quitUrl = buildAlipayWapQuitUrl(effectiveReturnUrl);
+    const requestOptions: {
+      returnUrl: string;
+      notifyUrl?: string;
+      bizContent: Record<string, string>;
+    } = {
+      returnUrl: effectiveReturnUrl,
+      bizContent: {
+        out_trade_no: normalizedOrderNo,
+        total_amount: totalAmountText,
+        subject,
+        product_code: 'QUICK_WAP_WAY',
+        quit_url: quitUrl,
+        time_expire: timeExpire,
+      },
+    };
+
+    if (config.notifyUrl) {
+      requestOptions.notifyUrl = config.notifyUrl;
+    }
+
+    const paymentUrl = alipaySdk.pageExec('alipay.trade.wap.pay', 'GET', requestOptions);
+    const paymentHtml = alipaySdk.pageExec('alipay.trade.wap.pay', 'POST', requestOptions);
+
+    return {
+      orderNo: normalizedOrderNo,
+      payChannel: 'wap',
+      paymentHtml,
+      paymentUrl,
+      returnUrl: effectiveReturnUrl,
+      quitUrl,
+      mode: config.mode,
+    };
+  }
 
   const requestOptions: {
     returnUrl: string;
     notifyUrl?: string;
     bizContent: Record<string, string>;
   } = {
-    returnUrl: config.returnUrl,
+    returnUrl: effectiveReturnUrl,
     bizContent: {
       out_trade_no: normalizedOrderNo,
       total_amount: totalAmountText,
       subject,
       product_code: 'FAST_INSTANT_TRADE_PAY',
-      time_expire: formatAlipayTimestamp(new Date(orderRow.expires_at)),
+      time_expire: timeExpire,
     },
   };
 
@@ -187,11 +306,14 @@ export async function createAlipayPagePay(input: {
 
   return {
     orderNo: normalizedOrderNo,
+    payChannel: 'page',
     paymentHtml,
-    returnUrl: config.returnUrl,
+    returnUrl: effectiveReturnUrl,
     mode: config.mode,
   };
 }
+
+export const createAlipayPay = createAlipayPagePay;
 
 /**
  * 2. `alipay.trade.query` — Active payment confirmation & reconciliation

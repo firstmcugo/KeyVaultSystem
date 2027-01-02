@@ -1,18 +1,22 @@
 import type {
   AdminOrderNotificationRecordDTO,
   AdminRestockAlertSettingsDTO,
+  AlipayClientHint,
+  AlipayPayLaunchDTO,
   AlipayQueryResultDTO,
   AlipayRuntimeStatusDTO,
   AuthUser,
   CacheDefenseMetrics,
   CardKeyAdminDTO,
   EmailRuntimeStatusDTO,
+  EmailVerificationPurpose,
   ExcelImportReport,
   OrderDTO,
   OrderEmailNotificationDTO,
   OrderRefundDTO,
   ProductDTO,
   ProductStatus,
+  SendEmailCodeResponseDTO,
   StockoutNotificationRecordDTO,
 } from '../../../shared/types';
 
@@ -67,16 +71,15 @@ export const api = {
       serverTime: string;
     }>('/api/products'),
 
-  // Alipay Web Pay (alipay.trade.page.pay / query / return verify)
+  // Alipay Web / Mobile WAP Pay (alipay.trade.page.pay / alipay.trade.wap.pay / query / return verify)
   getAlipayStatus: () => request<AlipayRuntimeStatusDTO>('/api/alipay/status'),
 
-  createAlipayPagePay: (body: { orderNo: string; querySecret?: string }) =>
-    request<{
-      orderNo: string;
-      paymentHtml: string;
-      returnUrl: string;
-      mode: 'sandbox' | 'production';
-    }>('/api/alipay/page-pay', {
+  createAlipayPagePay: (body: {
+    orderNo: string;
+    querySecret?: string;
+    clientType?: AlipayClientHint;
+  }) =>
+    request<AlipayPayLaunchDTO>('/api/alipay/page-pay', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -96,7 +99,18 @@ export const api = {
   // Auth
   getMe: () => request<{ user: AuthUser | null }>('/api/auth/me'),
 
-  register: (body: { username: string; email: string; password: string }) =>
+  sendAuthEmailCode: (body: { email: string; purpose: EmailVerificationPurpose }) =>
+    request<SendEmailCodeResponseDTO>('/api/auth/email-code/send', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  register: (body: {
+    username: string;
+    email: string;
+    emailCode: string;
+    password: string;
+  }) =>
     request<{ user: AuthUser }>('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -104,6 +118,12 @@ export const api = {
 
   login: (body: { username: string; password: string }) =>
     request<{ user: AuthUser }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  loginWithEmailCode: (body: { email: string; emailCode: string }) =>
+    request<{ user: AuthUser }>('/api/auth/login/email-code', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

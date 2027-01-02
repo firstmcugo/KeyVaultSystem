@@ -13,8 +13,13 @@ import { AlipayReturnPage } from './components/AlipayReturnPage';
 import { TweaksPanel } from './components/TweaksPanel';
 import { formatYuan, productTypeUnit } from './utils/format';
 import {
+  ALIPAY_LAUNCH_CANCELLED_EVENT,
+  BEFORE_ALIPAY_NAVIGATE_EVENT,
   cleanupAlipayOverlay,
   consumePendingAlipayReturn,
+  didReturnFromHiddenAlipayLaunch,
+  noteDocumentHiddenForAlipayReturn,
+  peekPendingAlipayReturn,
 } from './utils/alipayLauncher';
 
 type PageView = ActiveRoute | 'alipay_return';
@@ -70,11 +75,18 @@ function matchesFuzzyQuery(product: ProductDTO, rawQuery: string): boolean {
   return allTokensMatch;
 }
 
+function readInitialNavigationState(): { route: PageView; subTab: OrderManageSubTab } {
+  const pathRoute = readRouteFromPath();
+  if (pathRoute !== 'alipay_return' && peekPendingAlipayReturn()) {
+    return { route: 'manage', subTab: 'pending' };
+  }
+  return { route: pathRoute, subTab: readOrderManageSubTabFromSearch() };
+}
+
 export function App() {
-  const [route, setRoute] = useState<PageView>(readRouteFromPath);
-  const [orderManageSubTab, setOrderManageSubTab] = useState<OrderManageSubTab>(
-    readOrderManageSubTabFromSearch
-  );
+  const initialNav = useMemo(() => readInitialNavigationState(), []);
+  const [route, setRoute] = useState<PageView>(initialNav.route);
+  const [orderManageSubTab, setOrderManageSubTab] = useState<OrderManageSubTab>(initialNav.subTab);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -124,25 +136,59 @@ export function App() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
 
-  // Detect browser Back / BFCache restore after navigating to Alipay cashier -> jump directly to Order Management (Pending)
+  // Deterministically route to Order Management (Pending) whenever returning from Alipay unpaid
+  // across cold reloads, BFCache restores (pageshow), and mobile App-switch returns (visibilitychange).
   useEffect(() => {
-    const checkReturnFromAlipay = () => {
+    const redirectToPendingOrders = () => {
+      setOrderManageSubTab('pending');
+      setRoute('manage');
+      if (`${window.location.pathname}${window.location.search}` !== '/manage-orders?tab=pending') {
+        window.history.replaceState({}, '', '/manage-orders?tab=pending');
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    };
+
+    const checkReturnFromAlipay = (forceConsume = false) => {
       cleanupAlipayOverlay();
       if (window.location.pathname.toLowerCase().startsWith('/payment/alipay/return')) {
         return;
       }
-      const pending = consumePendingAlipayReturn();
+      const pending = consumePendingAlipayReturn({ force: forceConsume });
       if (pending) {
-        setOrderManageSubTab('pending');
-        setRoute('manage');
-        window.history.replaceState({}, '', '/manage-orders?tab=pending');
-        window.scrollTo({ top: 0, behavior: 'auto' });
+        redirectToPendingOrders();
       }
     };
 
-    checkReturnFromAlipay();
-    window.addEventListener('pageshow', checkReturnFromAlipay);
-    return () => window.removeEventListener('pageshow', checkReturnFromAlipay);
+    const onPageShow = (event: PageTransitionEvent) => {
+      checkReturnFromAlipay(Boolean(event.persisted));
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        noteDocumentHiddenForAlipayReturn();
+      } else if (document.visibilityState === 'visible') {
+        cleanupAlipayOverlay();
+        if (didReturnFromHiddenAlipayLaunch()) {
+          checkReturnFromAlipay(true);
+        }
+      }
+    };
+
+    // Initial cold-mount check (handles non-BFCache browser Back without StrictMode race)
+    if (
+      !window.location.pathname.toLowerCase().startsWith('/payment/alipay/return') &&
+      peekPendingAlipayReturn()
+    ) {
+      redirectToPendingOrders();
+    }
+    checkReturnFromAlipay(false);
+
+    window.addEventListener('pageshow', onPageShow);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pageshow', onPageShow);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, []);
 
   useEffect(() => {
@@ -201,48 +247,90 @@ export function App() {
   }, [fetchCatalog]);
 
   useEffect(() => {
-    const es = new EventSource('/api/stream/stock');
+    let es: EventSource | null = null;
+    let disposed = false;
 
-    es.addEventListener('stock', (evt) => {
-      try {
-        const payload = JSON.parse((evt as MessageEvent).data) as StockUpdateEvent;
-
-        setProducts((prev) => {
-          if (prev.length === 0) return prev;
-          const patchMap = new Map(payload.products.map((p) => [p.id, p]));
-          let hasNewOrStatusChange = false;
-
-          const updated = prev
-            .map((prod) => {
-              const delta = patchMap.get(prod.id);
-              if (!delta) return prod;
-              if (delta.status !== prod.status) hasNewOrStatusChange = true;
-              return {
-                ...prod,
-                stockCount: delta.stockCount,
-                soldCount: delta.soldCount,
-                status: delta.status,
-              };
-            })
-            .filter((p) => p.status === 'active');
-
-          const activeInPayload = payload.products.filter((p) => p.status === 'active').length;
-          if (activeInPayload !== updated.length || hasNewOrStatusChange) {
-            void fetchCatalog();
-          }
-          return updated;
-        });
-
-        if (payload.type === 'stock_delta') {
-          setFlashTick((t) => t + 1);
-        }
-      } catch {
-        // Ignore malformed frame
+    const closeStream = () => {
+      if (es) {
+        es.close();
+        es = null;
       }
-    });
+    };
+
+    const connectStream = () => {
+      if (disposed || es) return;
+      const source = new EventSource('/api/stream/stock');
+      source.addEventListener('stock', (evt) => {
+        try {
+          const payload = JSON.parse((evt as MessageEvent).data) as StockUpdateEvent;
+
+          setProducts((prev) => {
+            if (prev.length === 0) return prev;
+            const patchMap = new Map(payload.products.map((p) => [p.id, p]));
+            let hasNewOrStatusChange = false;
+
+            const updated = prev
+              .map((prod) => {
+                const delta = patchMap.get(prod.id);
+                if (!delta) return prod;
+                if (delta.status !== prod.status) hasNewOrStatusChange = true;
+                return {
+                  ...prod,
+                  stockCount: delta.stockCount,
+                  soldCount: delta.soldCount,
+                  status: delta.status,
+                };
+              })
+              .filter((p) => p.status === 'active');
+
+            const activeInPayload = payload.products.filter((p) => p.status === 'active').length;
+            if (activeInPayload !== updated.length || hasNewOrStatusChange) {
+              void fetchCatalog();
+            }
+            return updated;
+          });
+
+          if (payload.type === 'stock_delta') {
+            setFlashTick((t) => t + 1);
+          }
+        } catch {
+          // Ignore malformed frame
+        }
+      });
+      es = source;
+    };
+
+    // Proactively close EventSource before leaving for Alipay so browser BFCache works reliably
+    const onBeforeAlipayNavigate = () => closeStream();
+    const onPageHide = () => closeStream();
+    const onPageShow = () => {
+      if (!es) {
+        connectStream();
+        void fetchCatalog();
+      }
+    };
+    const onLaunchCancelled = () => connectStream();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && !es) {
+        connectStream();
+      }
+    };
+
+    connectStream();
+    window.addEventListener(BEFORE_ALIPAY_NAVIGATE_EVENT, onBeforeAlipayNavigate);
+    window.addEventListener(ALIPAY_LAUNCH_CANCELLED_EVENT, onLaunchCancelled);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
+    document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
-      es.close();
+      disposed = true;
+      closeStream();
+      window.removeEventListener(BEFORE_ALIPAY_NAVIGATE_EVENT, onBeforeAlipayNavigate);
+      window.removeEventListener(ALIPAY_LAUNCH_CANCELLED_EVENT, onLaunchCancelled);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [fetchCatalog]);
 
