@@ -197,6 +197,7 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
   });
   const [selectedKeyIds, setSelectedKeyIds] = useState<number[]>([]);
   const [revealedMap, setRevealedMap] = useState<Record<number, string>>({});
+  const [revealingKeyIds, setRevealingKeyIds] = useState<Record<number, boolean>>({});
 
   // Excel Batch Upload state (with secondary sub-tabs)
   const [excelSubTab, setExcelSubTab] = useState<ExcelSubTab>('upload');
@@ -856,12 +857,36 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
     }
   };
 
-  const handleRevealKey = async (id: number) => {
+  useEffect(() => {
+    if (tab !== 'inventory' || inventorySubTab !== 'keys') {
+      setRevealedMap({});
+    }
+  }, [tab, inventorySubTab]);
+
+  const handleToggleRevealKey = async (id: number) => {
+    if (revealingKeyIds[id]) return;
+
+    if (revealedMap[id] !== undefined) {
+      setRevealedMap((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      return;
+    }
+
+    setRevealingKeyIds((prev) => ({ ...prev, [id]: true }));
     try {
       const res = await api.revealAdminKey(id);
       setRevealedMap((prev) => ({ ...prev, [id]: res.keyCode }));
     } catch (err) {
       showNotice('error', err instanceof ApiError ? err.message : '读取明文失败');
+    } finally {
+      setRevealingKeyIds((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
     }
   };
 
@@ -2624,19 +2649,32 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                               {k.orderNo || '—'}
                             </td>
                             <td>
-                              {revealedMap[k.id] ? (
-                                <span style={{ fontSize: 12, color: 'var(--kv-ink-muted)' }}>
-                                  已审计显示
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  className="kv-btn kv-btn-subtle kv-btn-sm"
-                                  onClick={() => void handleRevealKey(k.id)}
-                                >
-                                  审计解密
-                                </button>
-                              )}
+                              {(() => {
+                                const isRevealed = revealedMap[k.id] !== undefined;
+                                const isLoading = Boolean(revealingKeyIds[k.id]);
+                                return (
+                                  <button
+                                    type="button"
+                                    className={`kv-btn kv-btn-sm ${
+                                      isRevealed ? 'kv-btn-primary' : 'kv-btn-subtle'
+                                    }`}
+                                    aria-pressed={isRevealed}
+                                    disabled={isLoading}
+                                    title={
+                                      isRevealed
+                                        ? '再次单击隐藏明文并恢复加密脱敏显示'
+                                        : '单击解密查看明文并记录审计日志'
+                                    }
+                                    onClick={() => void handleToggleRevealKey(k.id)}
+                                  >
+                                    {isLoading
+                                      ? '解密中...'
+                                      : isRevealed
+                                        ? '恢复加密'
+                                        : '审计解密'}
+                                  </button>
+                                );
+                              })()}
                             </td>
                           </tr>
                         );
