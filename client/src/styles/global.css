@@ -607,6 +607,8 @@ a {
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .kv-sku-header {
@@ -617,6 +619,8 @@ a {
   flex-direction: column;
   gap: 12px;
   flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .kv-sku-header-top {
@@ -1869,14 +1873,23 @@ a {
   .kv-lookup-top-panel.has-results {
     height: auto;
     max-height: none;
+    min-width: 0;
+    max-width: 100%;
+    width: 100%;
     overflow: visible;
     gap: 12px;
+  }
+
+  .kv-sku-panel {
+    overflow: hidden;
   }
 
   .kv-scroll-body,
   .kv-spec-list {
     overflow: visible;
     flex: 0 0 auto;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .kv-table-scroll {
@@ -1890,9 +1903,11 @@ a {
   }
 
   .kv-counter-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto;
     gap: 0;
+    min-width: 0;
+    max-width: 100%;
   }
 
   /* Apple HIG Mobile Checkout Bottom Sheet */
@@ -2193,14 +2208,14 @@ a {
 
   /* Single-line horizontal swipeable category filter rail */
   .kv-filter-row {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
     flex-wrap: nowrap;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
     scrollbar-width: none;
     padding-bottom: 2px;
-    margin: 0 -2px;
-    padding-left: 2px;
-    padding-right: 2px;
   }
 
   .kv-filter-row::-webkit-scrollbar,
@@ -2417,14 +2432,17 @@ a {
   }
 
   .kv-spec-row {
-    grid-template-columns: 1fr auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: 10px 12px;
     padding: 14px 14px;
     border-radius: 16px;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .kv-spec-info {
     grid-column: 1 / -1;
+    min-width: 0;
   }
 
   .kv-spec-price-col {
