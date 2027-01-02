@@ -27,8 +27,9 @@ import {
   AdminError,
   analyzeManualKeyBatch,
   buildExcelTemplateBuffer,
+  buildProductDeleteProtectionReason,
 } from '../src/services/adminService.js';
-import { productUpdateSchema } from '../src/routes/adminRoutes.js';
+import { batchDeleteProductsSchema, productUpdateSchema } from '../src/routes/adminRoutes.js';
 import {
   amountEquals,
   buildAlipayWapQuitUrl,
@@ -870,4 +871,41 @@ test('analyzeManualKeyBatch dynamically counts unique keys, flags all duplicate 
   ]);
 
   assert.throws(() => analyzeManualKeyBatch(['abc'], '卡密'), AdminError);
+});
+
+test('SKU deletion schema and protection rules validate product IDs and safeguard orders/locked/sold keys', () => {
+  assert.equal(batchDeleteProductsSchema.safeParse({ productIds: [1, 2, 3] }).success, true);
+  assert.equal(batchDeleteProductsSchema.safeParse({ productIds: [] }).success, false);
+  assert.equal(batchDeleteProductsSchema.safeParse({ productIds: [0] }).success, false);
+  assert.equal(batchDeleteProductsSchema.safeParse({ productIds: [-5] }).success, false);
+  assert.equal(
+    batchDeleteProductsSchema.safeParse({ productIds: [1], extraField: true }).success,
+    false
+  );
+
+  // Clean SKU with 0 orders, 0 locked keys, 0 sold keys is deletable
+  assert.equal(
+    buildProductDeleteProtectionReason({ orderCount: 0, lockedKeyCount: 0, soldKeyCount: 0 }),
+    null
+  );
+
+  // Any historical order, locked key, or sold key triggers explicit protection reason
+  const orderProtected = buildProductDeleteProtectionReason({
+    orderCount: 2,
+    lockedKeyCount: 0,
+    soldKeyCount: 0,
+  });
+  assert.ok(orderProtected);
+  assert.match(orderProtected, /2 笔关联历史订单/);
+  assert.match(orderProtected, /已下架/);
+
+  const multiProtected = buildProductDeleteProtectionReason({
+    orderCount: 1,
+    lockedKeyCount: 3,
+    soldKeyCount: 5,
+  });
+  assert.ok(multiProtected);
+  assert.match(multiProtected, /1 笔关联历史订单/);
+  assert.match(multiProtected, /3 条待支付锁库/);
+  assert.match(multiProtected, /5 条已售出/);
 });

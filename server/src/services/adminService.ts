@@ -29,6 +29,7 @@ import {
   CACHE_KEY_PRODUCT_SKU,
   ensureProductTypeSchema,
   refreshStockAndBroadcast,
+  warmUpBloomFilter,
 } from './catalogService.js';
 import { recordAuditLog } from './authService.js';
 import {
@@ -935,6 +936,211 @@ export async function batchConfigureProducts(
   });
 
   return { updatedCount: res.affectedRows };
+}
+
+export interface ProtectedProductSkip {
+  id: number;
+  skuCode: string;
+  name: string;
+  orderCount: number;
+  lockedKeyCount: number;
+  soldKeyCount: number;
+  reason: string;
+}
+
+export interface DeleteProductsResult {
+  deletedCount: number;
+  deletedProducts: Array<{
+    id: number;
+    skuCode: string;
+    name: string;
+    removedKeysCount: number;
+  }>;
+  removedKeysCount: number;
+  skippedProtected: ProtectedProductSkip[];
+}
+
+export function buildProductDeleteProtectionReason(counts: {
+  orderCount: number;
+  lockedKeyCount: number;
+  soldKeyCount: number;
+}): string | null {
+  const reasons: string[] = [];
+  if (counts.orderCount > 0) {
+    reasons.push(`存在 ${counts.orderCount} 笔关联历史订单`);
+  }
+  if (counts.lockedKeyCount > 0) {
+    reasons.push(`有 ${counts.lockedKeyCount} 条待支付锁库中的库存`);
+  }
+  if (counts.soldKeyCount > 0) {
+    reasons.push(`有 ${counts.soldKeyCount} 条已售出库存记录`);
+  }
+  if (reasons.length === 0) return null;
+  return `${reasons.join('、')}，为保障财务与发货审计记录不可物理删除（建议改为「已下架」）`;
+}
+
+/**
+ * Safely delete one or more SKUs inside an InnoDB transaction.
+ * - Physically deletes unissued (`available`/`void`, `order_id IS NULL`) card_keys and the SKU row.
+ * - Strictly protects SKUs with any historical `orders` or `locked`/`sold` card_keys from deletion.
+ * - Invalidates catalog caches, purges deleted keys from the Bloom Filter, and broadcasts SSE update.
+ */
+export async function deleteProducts(
+  productIds: number[],
+  admin: AuthUser,
+  ip: string,
+  options?: { singleMode?: boolean }
+): Promise<DeleteProductsResult> {
+  const uniqueIds = Array.from(
+    new Set(productIds.filter((id) => Number.isInteger(id) && id > 0))
+  );
+  if (uniqueIds.length === 0) {
+    throw new AdminError(400, 'INVALID_PRODUCT_IDS', '请至少选择 1 个有效的商品 SKU');
+  }
+
+  const singleMode = Boolean(options?.singleMode);
+
+  const txResult = await withTransaction(async (conn) => {
+    const [prodRows] = await conn.query<RowDataPacket[]>(
+      'SELECT id, sku_code, name FROM products WHERE id IN (?) FOR UPDATE',
+      [uniqueIds]
+    );
+    if (prodRows.length === 0) {
+      throw new AdminError(404, 'PRODUCT_NOT_FOUND', '未找到要删除的商品规格（可能已被删除）');
+    }
+
+    const foundIds = prodRows.map((r) => Number(r.id));
+
+    // Lock all card_keys belonging to these products to prevent concurrent checkout races
+    const [keyRows] = await conn.query<RowDataPacket[]>(
+      'SELECT product_id, status, order_id FROM card_keys WHERE product_id IN (?) FOR UPDATE',
+      [foundIds]
+    );
+
+    const [orderRows] = await conn.query<RowDataPacket[]>(
+      'SELECT product_id, COUNT(*) AS cnt FROM orders WHERE product_id IN (?) GROUP BY product_id',
+      [foundIds]
+    );
+
+    const orderCountMap = new Map<number, number>();
+    for (const r of orderRows) {
+      orderCountMap.set(Number(r.product_id), Number(r.cnt ?? 0));
+    }
+
+    const lockedCountMap = new Map<number, number>();
+    const soldCountMap = new Map<number, number>();
+    const removableKeyCountMap = new Map<number, number>();
+
+    for (const kr of keyRows) {
+      const pid = Number(kr.product_id);
+      const st = String(kr.status);
+      const hasOrder = kr.order_id !== null && kr.order_id !== undefined;
+      if (st === 'locked') {
+        lockedCountMap.set(pid, (lockedCountMap.get(pid) ?? 0) + 1);
+      } else if (st === 'sold' || hasOrder) {
+        soldCountMap.set(pid, (soldCountMap.get(pid) ?? 0) + 1);
+      } else {
+        removableKeyCountMap.set(pid, (removableKeyCountMap.get(pid) ?? 0) + 1);
+      }
+    }
+
+    const deletable: Array<{ id: number; skuCode: string; name: string; removedKeysCount: number }> =
+      [];
+    const skippedProtected: ProtectedProductSkip[] = [];
+
+    for (const row of prodRows) {
+      const id = Number(row.id);
+      const skuCode = String(row.sku_code);
+      const name = String(row.name);
+      const orderCount = orderCountMap.get(id) ?? 0;
+      const lockedKeyCount = lockedCountMap.get(id) ?? 0;
+      const soldKeyCount = soldCountMap.get(id) ?? 0;
+
+      const reason = buildProductDeleteProtectionReason({
+        orderCount,
+        lockedKeyCount,
+        soldKeyCount,
+      });
+
+      if (reason) {
+        skippedProtected.push({
+          id,
+          skuCode,
+          name,
+          orderCount,
+          lockedKeyCount,
+          soldKeyCount,
+          reason,
+        });
+      } else {
+        deletable.push({
+          id,
+          skuCode,
+          name,
+          removedKeysCount: removableKeyCountMap.get(id) ?? 0,
+        });
+      }
+    }
+
+    if (deletable.length === 0) {
+      const first = skippedProtected[0];
+      const message =
+        singleMode && first
+          ? `商品 ${first.skuCode}（${first.name}）${first.reason}`
+          : `所选 ${skippedProtected.length} 个商品均受历史订单或受保护库存约束，无法直接删除（请改为「批量下架」）：${skippedProtected
+              .slice(0, 5)
+              .map((s) => s.skuCode)
+              .join('、')}${skippedProtected.length > 5 ? ' 等' : ''}`;
+      throw new AdminError(409, 'PRODUCT_DELETE_PROTECTED', message, {
+        skippedProtected,
+      });
+    }
+
+    const deletableIds = deletable.map((d) => d.id);
+
+    const [keyDelRes] = await conn.query<ResultSetHeader>(
+      `DELETE FROM card_keys
+       WHERE product_id IN (?) AND status IN ('available', 'void') AND order_id IS NULL`,
+      [deletableIds]
+    );
+
+    const [prodDelRes] = await conn.query<ResultSetHeader>(
+      'DELETE FROM products WHERE id IN (?)',
+      [deletableIds]
+    );
+
+    return {
+      deletedCount: prodDelRes.affectedRows,
+      deletedProducts: deletable,
+      removedKeysCount: keyDelRes.affectedRows,
+      skippedProtected,
+    };
+  });
+
+  await refreshStockAndBroadcast(
+    singleMode ? 'product_deleted' : 'products_batch_deleted',
+    txResult.deletedProducts.map((p) => ({ id: p.id, skuCode: p.skuCode })),
+    { skipBloomRegister: true }
+  );
+  await warmUpBloomFilter().catch(() => {});
+
+  await recordAuditLog({
+    actorId: admin.id,
+    actorUsername: admin.username,
+    actorRole: admin.role,
+    action: singleMode ? 'PRODUCT_DELETED' : 'PRODUCTS_BATCH_DELETED',
+    targetType: 'product',
+    targetId: txResult.deletedProducts.map((p) => p.skuCode).join(','),
+    detail: {
+      deletedCount: txResult.deletedCount,
+      removedKeysCount: txResult.removedKeysCount,
+      deletedProducts: txResult.deletedProducts,
+      skippedProtected: txResult.skippedProtected,
+    },
+    ipAddress: ip,
+  });
+
+  return txResult;
 }
 
 export async function listAdminCardKeys(params: {

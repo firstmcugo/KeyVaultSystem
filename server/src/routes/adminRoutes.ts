@@ -8,6 +8,7 @@ import {
   batchConfigureProducts,
   buildExcelTemplateBuffer,
   createProduct,
+  deleteProducts,
   getAdminOverview,
   importExcelCardKeys,
   listAdminCardKeys,
@@ -128,6 +129,15 @@ const batchProductSchema = z.object({
   priceCents: z.coerce.number().int().min(1).max(10_000_000).optional(),
   maxPerOrder: z.coerce.number().int().min(1).max(500).optional(),
 });
+
+export const batchDeleteProductsSchema = z
+  .object({
+    productIds: z
+      .array(z.coerce.number().int().positive())
+      .min(1, '请至少选择 1 个要删除的商品 SKU')
+      .max(100, '单次最多批量删除 100 个商品 SKU'),
+  })
+  .strict();
 
 const voidKeysSchema = z.object({
   cardKeyIds: z.array(z.coerce.number().int().positive()).min(1).max(500),
@@ -477,6 +487,56 @@ adminRoutes.patch('/products/batch', async (req: AuthenticatedRequest, res, next
       return;
     }
     const result = await batchConfigureProducts(parsed.data, req.user!, getClientIp(req));
+    res.json(result);
+  } catch (err) {
+    if (err instanceof AdminError) {
+      res.status(err.statusCode).json({
+        error: err.code,
+        message: err.message,
+        ...(err.meta ? { meta: err.meta } : {}),
+      });
+      return;
+    }
+    next(err);
+  }
+});
+
+adminRoutes.post('/products/batch-delete', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const parsed = batchDeleteProductsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? '批量删除参数无效',
+      });
+      return;
+    }
+    const result = await deleteProducts(parsed.data.productIds, req.user!, getClientIp(req), {
+      singleMode: false,
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof AdminError) {
+      res.status(err.statusCode).json({
+        error: err.code,
+        message: err.message,
+        ...(err.meta ? { meta: err.meta } : {}),
+      });
+      return;
+    }
+    next(err);
+  }
+});
+
+adminRoutes.delete('/products/:id', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const rawId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    const id = Number(rawId);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'INVALID_ID', message: '商品 ID 无效' });
+      return;
+    }
+    const result = await deleteProducts([id], req.user!, getClientIp(req), { singleMode: true });
     res.json(result);
   } catch (err) {
     if (err instanceof AdminError) {

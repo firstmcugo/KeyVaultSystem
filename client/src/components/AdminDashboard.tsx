@@ -176,6 +176,13 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
   >([]);
   const [savingEditSku, setSavingEditSku] = useState(false);
 
+  const [deleteSkuTargets, setDeleteSkuTargets] = useState<
+    Array<ProductDTO & { lockedCount: number; voidCount: number }> | null
+  >(null);
+  const [deleteSkuMode, setDeleteSkuMode] = useState<'single' | 'batch'>('single');
+  const [deletingSkus, setDeletingSkus] = useState(false);
+  const [deleteSkuError, setDeleteSkuError] = useState<string | null>(null);
+
   const [keyFilterProduct, setKeyFilterProduct] = useState<string>('');
   const [keySkuSearchInput, setKeySkuSearchInput] = useState<string>('');
   const [keySkuSearch, setKeySkuSearch] = useState<string>('');
@@ -854,6 +861,118 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
       onCatalogMutated();
     } catch (err) {
       showNotice('error', err instanceof ApiError ? err.message : '批量配置失败');
+    }
+  };
+
+  useEffect(() => {
+    if (!deleteSkuTargets) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deletingSkus) {
+        setDeleteSkuTargets(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [deleteSkuTargets, deletingSkus]);
+
+  const openSingleDeleteModal = (
+    product: ProductDTO & { lockedCount: number; voidCount: number }
+  ) => {
+    setDeleteSkuMode('single');
+    setDeleteSkuTargets([product]);
+    setDeleteSkuError(null);
+  };
+
+  const openBatchDeleteModal = () => {
+    if (selectedSkuIds.length === 0) {
+      showNotice('error', '请先勾选至少一个要删除的商品 SKU');
+      return;
+    }
+    const productMap = new Map<number, ProductDTO & { lockedCount: number; voidCount: number }>();
+    for (const p of allProducts) productMap.set(p.id, p);
+    for (const p of skuPageData.products) productMap.set(p.id, p);
+
+    const targets = selectedSkuIds
+      .map((id) => productMap.get(id))
+      .filter((p): p is ProductDTO & { lockedCount: number; voidCount: number } => Boolean(p));
+
+    if (targets.length === 0) {
+      showNotice('error', '未找到已勾选的商品记录，请刷新后重试');
+      return;
+    }
+
+    setDeleteSkuMode('batch');
+    setDeleteSkuTargets(targets);
+    setDeleteSkuError(null);
+  };
+
+  const handleConfirmDeleteSkus = async () => {
+    if (!deleteSkuTargets || deleteSkuTargets.length === 0 || deletingSkus) return;
+    setDeletingSkus(true);
+    setDeleteSkuError(null);
+    try {
+      const res =
+        deleteSkuMode === 'single' && deleteSkuTargets.length === 1
+          ? await api.deleteAdminProduct(deleteSkuTargets[0].id)
+          : await api.batchDeleteAdminProducts(deleteSkuTargets.map((p) => p.id));
+
+      const deletedCodes = res.deletedProducts.map((p) => p.skuCode).join('、');
+      const skippedText =
+        res.skippedProtected.length > 0
+          ? `；已自动保护并跳过 ${res.skippedProtected.length} 个存在历史订单或受保护库存的 SKU（${res.skippedProtected
+              .slice(0, 4)
+              .map((s) => s.skuCode)
+              .join('、')}${res.skippedProtected.length > 4 ? ' 等' : ''}，建议改为下架）`
+          : '';
+      const keysText =
+        res.removedKeysCount > 0 ? `，同步清理 ${res.removedKeysCount} 条未售/作废库存` : '';
+
+      showNotice(
+        'ok',
+        `已成功删除 ${res.deletedCount} 个商品 SKU（${deletedCodes}）${keysText}${skippedText}，前台目录已实时同步。`
+      );
+
+      const deletedIdSet = new Set(res.deletedProducts.map((p) => p.id));
+      const remainingOnPage = skuPageData.products.filter((p) => !deletedIdSet.has(p.id)).length;
+      if (remainingOnPage === 0 && skuPage > 1) {
+        setSkuPage((prev) => Math.max(1, prev - 1));
+      }
+
+      setSelectedSkuIds((prev) => prev.filter((id) => !deletedIdSet.has(id)));
+      setDeleteSkuTargets(null);
+      setDeleteSkuError(null);
+      await loadProductsAndKeys();
+      onCatalogMutated();
+    } catch (err) {
+      setDeleteSkuError(err instanceof ApiError ? err.message : '删除商品 SKU 失败，请稍后重试');
+    } finally {
+      setDeletingSkus(false);
+    }
+  };
+
+  const handleSetTargetsInactiveInstead = async () => {
+    if (!deleteSkuTargets || deleteSkuTargets.length === 0 || deletingSkus) return;
+    setDeletingSkus(true);
+    setDeleteSkuError(null);
+    try {
+      const ids = deleteSkuTargets.map((p) => p.id);
+      const res = await api.batchConfigureProducts({
+        productIds: ids,
+        status: 'inactive',
+      });
+      showNotice(
+        'ok',
+        `已将 ${res.updatedCount} 个受保护商品 SKU 切换为「已下架」，前台已隐藏且历史订单审计完整保留。`
+      );
+      setSelectedSkuIds((prev) => prev.filter((id) => !ids.includes(id)));
+      setDeleteSkuTargets(null);
+      setDeleteSkuError(null);
+      await loadProductsAndKeys();
+      onCatalogMutated();
+    } catch (err) {
+      setDeleteSkuError(err instanceof ApiError ? err.message : '切换商品下架状态失败');
+    } finally {
+      setDeletingSkus(false);
     }
   };
 
@@ -2021,7 +2140,7 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
 
               <div className="kv-pin kv-batch-bar">
                 <span style={{ fontSize: 12.5, color: 'var(--kv-ink-secondary)' }}>
-                  勾选下方商品后可一键批量调整上架状态、分类、单价或限购：
+                  勾选下方商品后可一键批量调整上架状态、分类、单价、限购或批量删除：
                 </span>
                 <div className="kv-batch-controls">
                   <select
@@ -2062,6 +2181,14 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                     onClick={handleBatchConfigureProducts}
                   >
                     应用批量设置
+                  </button>
+                  <button
+                    type="button"
+                    className="kv-btn kv-btn-danger kv-btn-sm"
+                    disabled={selectedSkuIds.length === 0}
+                    onClick={openBatchDeleteModal}
+                  >
+                    {selectedSkuIds.length > 0 ? `批量删除 (${selectedSkuIds.length})` : '批量删除'}
                   </button>
                 </div>
               </div>
@@ -2172,6 +2299,13 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                                 }}
                               >
                                 {p.productType === 'account' ? '查看账号' : '查看卡密'}
+                              </button>
+                              <button
+                                type="button"
+                                className="kv-btn kv-btn-danger kv-btn-sm"
+                                onClick={() => openSingleDeleteModal(p)}
+                              >
+                                删除
                               </button>
                             </div>
                           </td>
@@ -3669,6 +3803,166 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
           </div>
         </div>
       )}
+
+      {deleteSkuTargets && deleteSkuTargets.length > 0 && (() => {
+        const hasLikelyProtected = deleteSkuTargets.some(
+          (p) => p.soldCount > 0 || p.lockedCount > 0
+        );
+        const totalRemovableKeys = deleteSkuTargets.reduce(
+          (sum, p) => sum + p.stockCount + p.voidCount,
+          0
+        );
+        return (
+          <div
+            className="kv-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={deleteSkuMode === 'single' ? '确认删除商品 SKU' : '确认批量删除商品 SKU'}
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !deletingSkus) {
+                setDeleteSkuTargets(null);
+              }
+            }}
+          >
+            <div className="kv-modal" style={{ maxWidth: 520 }}>
+              <div className="kv-panel-head">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span className="kv-led kv-led-off" aria-hidden="true" />
+                  <span className="kv-panel-title">
+                    {deleteSkuMode === 'single'
+                      ? '确认删除商品 SKU'
+                      : `确认批量删除 ${deleteSkuTargets.length} 个商品 SKU`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="kv-btn kv-btn-subtle kv-btn-sm"
+                  disabled={deletingSkus}
+                  onClick={() => setDeleteSkuTargets(null)}
+                >
+                  关闭
+                </button>
+              </div>
+
+              <div
+                className="kv-panel-body"
+                style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+              >
+                <div className="kv-alert kv-alert-warn">
+                  此操作不可撤销：删除商品 SKU 时，将同步清除其名下所有<strong>未售 / 已作废</strong>库存
+                  {totalRemovableKeys > 0 ? `（预计约 ${totalRemovableKeys} 条）` : ''}
+                  ；若商品存在历史订单、待支付锁库中或已售库存，系统会自动拦截保护（建议改用「下架」）。
+                </div>
+
+                <div
+                  style={{
+                    border: '1px solid var(--kv-border-subtle)',
+                    borderRadius: 'var(--kv-radius-control)',
+                    background: 'var(--kv-surface-subtle)',
+                    maxHeight: 220,
+                    overflowY: 'auto',
+                  }}
+                >
+                  {deleteSkuTargets.map((item) => (
+                    <div
+                      key={item.id}
+                      style={{
+                        padding: '10px 12px',
+                        borderBottom: '1px solid var(--kv-border-subtle)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div className="mono" style={{ fontSize: 12.5, fontWeight: 600 }}>
+                          {item.skuCode}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 13,
+                            color: 'var(--kv-ink)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {item.name}
+                        </div>
+                      </div>
+                      <div
+                        className="mono"
+                        style={{
+                          fontSize: 11.5,
+                          color:
+                            item.soldCount > 0 || item.lockedCount > 0
+                              ? 'var(--kv-led-warn)'
+                              : 'var(--kv-ink-muted)',
+                          textAlign: 'right',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <div>
+                          可售 {item.stockCount} · 作废 {item.voidCount}
+                        </div>
+                        <div>
+                          锁库 {item.lockedCount} · 已售 {item.soldCount}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {hasLikelyProtected && !deleteSkuError && (
+                  <div className="kv-alert kv-alert-error">
+                    检测到所选商品中包含「已售 &gt; 0」或「锁库中 &gt; 0」记录，物理删除时这些 SKU 会被自动拦截保护；如需直接停售，可点击下方「改为已下架」。
+                  </div>
+                )}
+
+                {deleteSkuError && (
+                  <div className="kv-alert kv-alert-error" role="alert">
+                    {deleteSkuError}
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="kv-btn kv-btn-subtle"
+                    disabled={deletingSkus}
+                    onClick={() => setDeleteSkuTargets(null)}
+                  >
+                    取消
+                  </button>
+                  {(hasLikelyProtected || Boolean(deleteSkuError)) && (
+                    <button
+                      type="button"
+                      className="kv-btn kv-btn-subtle"
+                      disabled={deletingSkus}
+                      onClick={() => void handleSetTargetsInactiveInstead()}
+                    >
+                      改为已下架
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="kv-btn kv-btn-danger"
+                    disabled={deletingSkus}
+                    onClick={() => void handleConfirmDeleteSkus()}
+                  >
+                    {deletingSkus
+                      ? '正在删除...'
+                      : deleteSkuMode === 'single'
+                        ? '确认永久删除'
+                        : `确认删除所选 ${deleteSkuTargets.length} 项`}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

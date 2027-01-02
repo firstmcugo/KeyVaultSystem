@@ -169,16 +169,21 @@ export async function getProductByIdOrSku(idOrSku: string): Promise<ProductDTO |
  */
 export async function refreshStockAndBroadcast(
   reason: string,
-  affectedProducts?: Array<{ id: number; skuCode?: string }>
+  affectedProducts?: Array<{ id: number; skuCode?: string }>,
+  options?: { skipBloomRegister?: boolean }
 ): Promise<StockUpdateEvent> {
   const keysToInvalidate = [CACHE_KEY_ACTIVE_CATALOG];
   if (affectedProducts) {
     for (const p of affectedProducts) {
       keysToInvalidate.push(CACHE_KEY_PRODUCT_ID(p.id));
-      cacheGuard.registerValidKey(BLOOM_PRODUCT_ID(p.id));
+      if (!options?.skipBloomRegister) {
+        cacheGuard.registerValidKey(BLOOM_PRODUCT_ID(p.id));
+      }
       if (p.skuCode) {
         keysToInvalidate.push(CACHE_KEY_PRODUCT_SKU(p.skuCode));
-        cacheGuard.registerValidKey(BLOOM_PRODUCT_SKU(p.skuCode));
+        if (!options?.skipBloomRegister) {
+          cacheGuard.registerValidKey(BLOOM_PRODUCT_SKU(p.skuCode));
+        }
       }
     }
   }

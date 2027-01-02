@@ -418,6 +418,53 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
+  deleteAdminProduct: (id: number) =>
+    request<{
+      deletedCount: number;
+      deletedProducts: Array<{
+        id: number;
+        skuCode: string;
+        name: string;
+        removedKeysCount: number;
+      }>;
+      removedKeysCount: number;
+      skippedProtected: Array<{
+        id: number;
+        skuCode: string;
+        name: string;
+        orderCount: number;
+        lockedKeyCount: number;
+        soldKeyCount: number;
+        reason: string;
+      }>;
+    }>(`/api/admin/products/${id}`, {
+      method: 'DELETE',
+    }),
+
+  batchDeleteAdminProducts: (productIds: number[]) =>
+    request<{
+      deletedCount: number;
+      deletedProducts: Array<{
+        id: number;
+        skuCode: string;
+        name: string;
+        removedKeysCount: number;
+      }>;
+      removedKeysCount: number;
+      skippedProtected: Array<{
+        id: number;
+        skuCode: string;
+        name: string;
+        orderCount: number;
+        lockedKeyCount: number;
+        soldKeyCount: number;
+        reason: string;
+      }>;
+    }>('/api/admin/products/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ productIds }),
+    }),
+
   getAdminKeys: (params: {
     productId?: number;
     skuSearch?: string;

@@ -274,9 +274,15 @@ export function App() {
             let hasNewOrStatusChange = false;
 
             const updated = prev
+              .filter((prod) => {
+                if (!patchMap.has(prod.id)) {
+                  hasNewOrStatusChange = true;
+                  return false;
+                }
+                return true;
+              })
               .map((prod) => {
-                const delta = patchMap.get(prod.id);
-                if (!delta) return prod;
+                const delta = patchMap.get(prod.id)!;
                 if (delta.status !== prod.status) hasNewOrStatusChange = true;
                 return {
                   ...prod,
@@ -291,7 +297,10 @@ export function App() {
             const hasCatalogMetadataChange =
               payload.reason === 'product_updated' ||
               payload.reason === 'batch_configured' ||
-              payload.reason === 'product_created';
+              payload.reason === 'products_batch_configured' ||
+              payload.reason === 'product_created' ||
+              payload.reason === 'product_deleted' ||
+              payload.reason === 'products_batch_deleted';
             if (activeInPayload !== updated.length || hasNewOrStatusChange || hasCatalogMetadataChange) {
               void fetchCatalog();
             }
