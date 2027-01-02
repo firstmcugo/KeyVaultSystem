@@ -10,6 +10,7 @@ import type {
   ExcelRowIssue,
   ProductDTO,
   ProductStatus,
+  ProductType,
 } from '../../../shared/types.js';
 import { pool, withTransaction } from '../db/pool.js';
 import { cacheGuard } from '../cache/cacheGuard.js';
@@ -25,6 +26,7 @@ import {
 import {
   BLOOM_PRODUCT_ID,
   BLOOM_PRODUCT_SKU,
+  CACHE_KEY_PRODUCT_SKU,
   ensureProductTypeSchema,
   refreshStockAndBroadcast,
 } from './catalogService.js';
@@ -44,7 +46,8 @@ export class AdminError extends Error {
   constructor(
     public readonly statusCode: number,
     public readonly code: string,
-    message: string
+    message: string,
+    public readonly meta?: Record<string, unknown>
   ) {
     super(message);
   }
@@ -518,9 +521,70 @@ export async function createProduct(
   };
 }
 
+export interface ProductStockAdjustmentResult {
+  previousStockCount: number;
+  newStockCount: number;
+  addedCount: number;
+  batchNo: string | null;
+}
+
+export interface DuplicateInputKeyEntry {
+  key: string;
+  lines: number[];
+}
+
+export interface DuplicateDbKeyEntry {
+  key: string;
+  line: number;
+  existingSkuCode: string | null;
+  existingStatus: string;
+}
+
+export function analyzeManualKeyBatch(
+  rawKeys: string[],
+  itemLabel = '卡密'
+): {
+  entries: Array<{ plain: string; hash: string; line: number }>;
+  duplicateInInput: DuplicateInputKeyEntry[];
+} {
+  const entries: Array<{ plain: string; hash: string; line: number }> = [];
+  const byHash = new Map<string, { plain: string; lines: number[] }>();
+
+  for (let i = 0; i < rawKeys.length; i++) {
+    const plain = rawKeys[i].trim();
+    if (!plain) continue;
+    const lineNo = i + 1;
+    if (plain.length < 4 || plain.length > 256 || /[\r\n\t\x00-\x1f]/.test(plain)) {
+      throw new AdminError(
+        400,
+        'INVALID_APPEND_KEY',
+        `第 ${lineNo} 条追加${itemLabel}格式非法（长度需为 4~256 位且不含控制字符）`
+      );
+    }
+    const hash = hashCardKey(plain);
+    const existing = byHash.get(hash);
+    if (existing) {
+      existing.lines.push(lineNo);
+    } else {
+      byHash.set(hash, { plain, lines: [lineNo] });
+      entries.push({ plain, hash, line: lineNo });
+    }
+  }
+
+  const duplicateInInput: DuplicateInputKeyEntry[] = [];
+  for (const item of byHash.values()) {
+    if (item.lines.length > 1) {
+      duplicateInInput.push({ key: item.plain, lines: item.lines });
+    }
+  }
+
+  return { entries, duplicateInInput };
+}
+
 export async function updateProduct(
   productId: number,
   patch: Partial<{
+    skuCode: string;
     name: string;
     category: string;
     description: string;
@@ -528,73 +592,265 @@ export async function updateProduct(
     priceCents: number;
     maxPerOrder: number;
     status: ProductStatus;
+    productType: ProductType;
+    appendKeys: string[];
   }>,
   admin: AuthUser,
   ip: string
-): Promise<ProductDTO> {
-  const [existing] = await pool.query<RowDataPacket[]>(
-    'SELECT * FROM products WHERE id = ? LIMIT 1',
-    [productId]
+): Promise<{ product: ProductDTO; stockAdjustment?: ProductStockAdjustmentResult }> {
+  await ensureProductTypeSchema();
+
+  const rawAppendKeys = patch.appendKeys ?? [];
+  const nonEmptyAppendCount = rawAppendKeys.filter((k) => k.trim().length > 0).length;
+  if (nonEmptyAppendCount > 5000) {
+    throw new AdminError(
+      400,
+      'APPEND_KEYS_LIMIT',
+      '单次编辑最多直接追加 5000 条记录，更大批量请使用 Excel 批量上传'
+    );
+  }
+
+  const { updatedRow, previousSkuCode, normalizedPatch, stockAdjustment } = await withTransaction(
+    async (conn) => {
+      const [existingRows] = await conn.query<RowDataPacket[]>(
+        'SELECT * FROM products WHERE id = ? LIMIT 1 FOR UPDATE',
+        [productId]
+      );
+      if (existingRows.length === 0) {
+        throw new AdminError(404, 'PRODUCT_NOT_FOUND', '商品不存在');
+      }
+
+      const existing = existingRows[0];
+      const oldSkuCode = String(existing.sku_code);
+      const oldProductType = normalizeProductType(existing.product_type);
+      const effectiveProductType =
+        patch.productType !== undefined ? normalizeProductType(patch.productType) : oldProductType;
+      const itemLabel = effectiveProductType === 'account' ? '成品号账号密码' : '卡密';
+
+      const sets: string[] = [];
+      const vals: unknown[] = [];
+      const appliedPatch: Record<string, unknown> = {};
+
+      if (patch.skuCode !== undefined) {
+        const nextSkuCode = patch.skuCode.trim().toUpperCase();
+        if (nextSkuCode !== oldSkuCode) {
+          const [dupRows] = await conn.query<RowDataPacket[]>(
+            'SELECT id FROM products WHERE sku_code = ? AND id <> ? LIMIT 1 FOR UPDATE',
+            [nextSkuCode, productId]
+          );
+          if (dupRows.length > 0) {
+            throw new AdminError(409, 'SKU_EXISTS', `商品编码 ${nextSkuCode} 已被其他商品使用`);
+          }
+          sets.push('sku_code = ?');
+          vals.push(nextSkuCode);
+          appliedPatch.previousSkuCode = oldSkuCode;
+          appliedPatch.skuCode = nextSkuCode;
+        }
+      }
+      if (patch.name !== undefined) {
+        const nextName = patch.name.trim();
+        sets.push('name = ?');
+        vals.push(nextName);
+        appliedPatch.name = nextName;
+      }
+      if (patch.category !== undefined) {
+        const nextCategory = patch.category.trim();
+        sets.push('category = ?');
+        vals.push(nextCategory);
+        appliedPatch.category = nextCategory;
+      }
+      if (patch.description !== undefined) {
+        const nextDesc = patch.description.trim();
+        sets.push('description = ?');
+        vals.push(nextDesc);
+        appliedPatch.description = nextDesc;
+      }
+      if (patch.deliveryNote !== undefined) {
+        const nextNote = patch.deliveryNote.trim();
+        sets.push('delivery_note = ?');
+        vals.push(nextNote);
+        appliedPatch.deliveryNote = nextNote;
+      }
+      if (patch.priceCents !== undefined) {
+        sets.push('price_cents = ?');
+        vals.push(patch.priceCents);
+        appliedPatch.priceCents = patch.priceCents;
+      }
+      if (patch.maxPerOrder !== undefined) {
+        sets.push('max_per_order = ?');
+        vals.push(patch.maxPerOrder);
+        appliedPatch.maxPerOrder = patch.maxPerOrder;
+      }
+      if (patch.status !== undefined) {
+        sets.push('status = ?');
+        vals.push(patch.status);
+        appliedPatch.status = patch.status;
+      }
+      if (patch.productType !== undefined) {
+        sets.push('product_type = ?');
+        vals.push(effectiveProductType);
+        appliedPatch.productType = effectiveProductType;
+      }
+
+      // Stock can ONLY be increased via validated, deduplicated custom keys/credentials
+      let adjustment: ProductStockAdjustmentResult | undefined;
+      if (nonEmptyAppendCount > 0) {
+        const { entries, duplicateInInput } = analyzeManualKeyBatch(rawAppendKeys, itemLabel);
+
+        if (duplicateInInput.length > 0) {
+          const preview = duplicateInInput
+            .slice(0, 10)
+            .map((d) => `${d.key}（第 ${d.lines.join('、')} 行）`)
+            .join('；');
+          const moreSuffix =
+            duplicateInInput.length > 10 ? ` 等共 ${duplicateInInput.length} 项` : '';
+          throw new AdminError(
+            400,
+            'DUPLICATE_APPEND_KEY',
+            `追加的${itemLabel}存在重复，请去重后重试：${preview}${moreSuffix}`,
+            {
+              duplicateKeys: duplicateInInput.map((d) => d.key),
+              duplicateInInput,
+            }
+          );
+        }
+
+        // Check ALL hashes against existing card_keys in DB so every colliding key is reported
+        const dbMatchByHash = new Map<string, { skuCode: string | null; status: string }>();
+        const hashes = entries.map((e) => e.hash);
+        for (let i = 0; i < hashes.length; i += 500) {
+          const chunk = hashes.slice(i, i + 500);
+          const [dupRows] = await conn.query<RowDataPacket[]>(
+            `SELECT ck.key_hash, ck.status, p.sku_code
+             FROM card_keys ck
+             LEFT JOIN products p ON p.id = ck.product_id
+             WHERE ck.key_hash IN (?)`,
+            [chunk]
+          );
+          for (const dr of dupRows) {
+            dbMatchByHash.set(String(dr.key_hash), {
+              skuCode: dr.sku_code ? String(dr.sku_code) : null,
+              status: String(dr.status ?? ''),
+            });
+          }
+        }
+
+        const duplicateInDb: DuplicateDbKeyEntry[] = [];
+        for (const entry of entries) {
+          const hit = dbMatchByHash.get(entry.hash);
+          if (hit) {
+            duplicateInDb.push({
+              key: entry.plain,
+              line: entry.line,
+              existingSkuCode: hit.skuCode,
+              existingStatus: hit.status,
+            });
+          }
+        }
+
+        if (duplicateInDb.length > 0) {
+          const preview = duplicateInDb
+            .slice(0, 10)
+            .map((d) =>
+              d.existingSkuCode ? `${d.key}（库内 SKU ${d.existingSkuCode}）` : d.key
+            )
+            .join('；');
+          const moreSuffix =
+            duplicateInDb.length > 10 ? ` 等共 ${duplicateInDb.length} 条` : '';
+          throw new AdminError(
+            409,
+            'CARD_KEY_ALREADY_EXISTS',
+            `以下${itemLabel}已在库内存在，禁止重复入库：${preview}${moreSuffix}`,
+            {
+              duplicateKeys: duplicateInDb.map((d) => d.key),
+              duplicateInDb,
+            }
+          );
+        }
+
+        const stockBatchNo = `EDIT-ADD-${generateBatchNo()}`;
+        const remark =
+          effectiveProductType === 'account'
+            ? '编辑成品号 SKU 手动追加账号密码'
+            : '编辑 SKU 手动追加卡密';
+        for (let i = 0; i < entries.length; i += 500) {
+          const chunk = entries.slice(i, i + 500);
+          const values = chunk.map((k) => [
+            productId,
+            stockBatchNo,
+            encryptCardKey(k.plain),
+            k.hash,
+            maskCardKey(k.plain),
+            remark,
+            'available',
+          ]);
+          await conn.query(
+            `INSERT INTO card_keys
+              (product_id, batch_no, key_code_encrypted, key_hash, key_mask, remark, status)
+             VALUES ?`,
+            [values]
+          );
+        }
+
+        const [finalCountRows] = await conn.query<RowDataPacket[]>(
+          `SELECT COUNT(*) AS cnt FROM card_keys WHERE product_id = ? AND status = 'available'`,
+          [productId]
+        );
+        const finalAvailable = Number(finalCountRows[0]?.cnt ?? 0);
+
+        sets.push('stock_count = ?');
+        vals.push(finalAvailable);
+        adjustment = {
+          previousStockCount: Number(existing.stock_count),
+          newStockCount: finalAvailable,
+          addedCount: entries.length,
+          batchNo: stockBatchNo,
+        };
+        appliedPatch.previousStockCount = Number(existing.stock_count);
+        appliedPatch.stockCount = finalAvailable;
+        appliedPatch.stockAddedCount = entries.length;
+        appliedPatch.stockBatchNo = stockBatchNo;
+      }
+
+      if (sets.length > 0) {
+        vals.push(productId);
+        await conn.query(
+          `UPDATE products SET ${sets.join(', ')}, version = version + 1 WHERE id = ?`,
+          vals
+        );
+      }
+
+      const [updatedRows] = await conn.query<RowDataPacket[]>(
+        'SELECT * FROM products WHERE id = ? LIMIT 1',
+        [productId]
+      );
+      return {
+        updatedRow: updatedRows[0],
+        previousSkuCode: oldSkuCode,
+        normalizedPatch: appliedPatch,
+        stockAdjustment: adjustment,
+      };
+    }
   );
-  if (existing.length === 0) {
-    throw new AdminError(404, 'PRODUCT_NOT_FOUND', '商品不存在');
-  }
 
-  const sets: string[] = [];
-  const vals: unknown[] = [];
-
-  if (patch.name !== undefined) {
-    sets.push('name = ?');
-    vals.push(patch.name.trim());
+  const currentSkuCode = String(updatedRow.sku_code);
+  if (previousSkuCode !== currentSkuCode) {
+    await cacheGuard.invalidate(CACHE_KEY_PRODUCT_SKU(previousSkuCode));
   }
-  if (patch.category !== undefined) {
-    sets.push('category = ?');
-    vals.push(patch.category.trim());
-  }
-  if (patch.description !== undefined) {
-    sets.push('description = ?');
-    vals.push(patch.description.trim());
-  }
-  if (patch.deliveryNote !== undefined) {
-    sets.push('delivery_note = ?');
-    vals.push(patch.deliveryNote.trim());
-  }
-  if (patch.priceCents !== undefined) {
-    sets.push('price_cents = ?');
-    vals.push(patch.priceCents);
-  }
-  if (patch.maxPerOrder !== undefined) {
-    sets.push('max_per_order = ?');
-    vals.push(patch.maxPerOrder);
-  }
-  if (patch.status !== undefined) {
-    sets.push('status = ?');
-    vals.push(patch.status);
-  }
-
-  if (sets.length > 0) {
-    vals.push(productId);
-    await pool.query(`UPDATE products SET ${sets.join(', ')}, version = version + 1 WHERE id = ?`, vals);
-  }
-
-  const skuCode = String(existing[0].sku_code);
-  await refreshStockAndBroadcast('product_updated', [{ id: productId, skuCode }]);
+  await refreshStockAndBroadcast('product_updated', [{ id: productId, skuCode: currentSkuCode }]);
   await recordAuditLog({
     actorId: admin.id,
     actorUsername: admin.username,
     actorRole: admin.role,
     action: 'PRODUCT_UPDATED',
     targetType: 'product',
-    targetId: skuCode,
-    detail: patch as Record<string, unknown>,
+    targetId: currentSkuCode,
+    detail: normalizedPatch,
     ipAddress: ip,
   });
 
-  const [updated] = await pool.query<RowDataPacket[]>('SELECT * FROM products WHERE id = ? LIMIT 1', [
-    productId,
-  ]);
-  const r = updated[0];
-  return {
+  const r = updatedRow;
+  const product: ProductDTO = {
     id: Number(r.id),
     skuCode: String(r.sku_code),
     name: String(r.name),
@@ -610,6 +866,8 @@ export async function updateProduct(
     productType: normalizeProductType(r.product_type),
     updatedAt: new Date(r.updated_at).toISOString(),
   };
+
+  return stockAdjustment ? { product, stockAdjustment } : { product };
 }
 
 /**

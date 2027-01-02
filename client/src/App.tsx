@@ -284,7 +284,11 @@ export function App() {
               .filter((p) => p.status === 'active');
 
             const activeInPayload = payload.products.filter((p) => p.status === 'active').length;
-            if (activeInPayload !== updated.length || hasNewOrStatusChange) {
+            const hasCatalogMetadataChange =
+              payload.reason === 'product_updated' ||
+              payload.reason === 'batch_configured' ||
+              payload.reason === 'product_created';
+            if (activeInPayload !== updated.length || hasNewOrStatusChange || hasCatalogMetadataChange) {
               void fetchCatalog();
             }
             return updated;

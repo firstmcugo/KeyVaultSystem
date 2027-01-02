@@ -40,7 +40,7 @@ export async function ensureProductTypeSchema(): Promise<void> {
 
 const CACHE_KEY_ACTIVE_CATALOG = 'catalog:active:v1';
 const CACHE_KEY_PRODUCT_ID = (id: number) => `product:id:${id}`;
-const CACHE_KEY_PRODUCT_SKU = (sku: string) => `product:sku:${sku.toUpperCase()}`;
+export const CACHE_KEY_PRODUCT_SKU = (sku: string) => `product:sku:${sku.toUpperCase()}`;
 
 export const BLOOM_PRODUCT_ID = (id: number) => `pid:${id}`;
 export const BLOOM_PRODUCT_SKU = (sku: string) => `sku:${sku.toUpperCase()}`;

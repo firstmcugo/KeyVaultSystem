@@ -9,6 +9,7 @@ import type {
   OrderRefundDTO,
   ProductDTO,
   ProductStatus,
+  ProductType,
   StockoutNotificationRecordDTO,
 } from '../../../shared/types';
 import { api, ApiError } from '../api/client';
@@ -25,6 +26,47 @@ type AdminTab = 'overview' | 'orders' | 'inventory' | 'excel' | 'audit';
 type OrdersSubTab = 'orders' | 'users' | 'email';
 type InventorySubTab = 'skus' | 'create' | 'keys';
 type ExcelSubTab = 'upload' | 'batches';
+
+interface ParsedAppendKeysSummary {
+  totalLines: number;
+  uniqueKeys: string[];
+  duplicates: Array<{ key: string; lines: number[] }>;
+  invalidLines: Array<{ line: number; key: string }>;
+}
+
+function parseAppendKeysInput(rawText: string): ParsedAppendKeysSummary {
+  const lines = rawText.split(/\r?\n/);
+  const uniqueKeys: string[] = [];
+  const invalidLines: Array<{ line: number; key: string }> = [];
+  const occurrences = new Map<string, number[]>();
+  let totalLines = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+    totalLines += 1;
+    const lineNo = i + 1;
+    if (trimmed.length < 4 || trimmed.length > 256 || /[\r\n\t\x00-\x1f]/.test(trimmed)) {
+      invalidLines.push({ line: lineNo, key: trimmed });
+    }
+    const prev = occurrences.get(trimmed);
+    if (prev) {
+      prev.push(lineNo);
+    } else {
+      occurrences.set(trimmed, [lineNo]);
+      uniqueKeys.push(trimmed);
+    }
+  }
+
+  const duplicates: Array<{ key: string; lines: number[] }> = [];
+  for (const [key, lineNos] of occurrences.entries()) {
+    if (lineNos.length > 1) {
+      duplicates.push({ key, lines: lineNos });
+    }
+  }
+
+  return { totalLines, uniqueKeys, duplicates, invalidLines };
+}
 
 interface AdminDashboardProps {
   admin: AuthUser;
@@ -112,6 +154,27 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
     deliveryNote: '支付宝付款成功后系统实时自动发放卡密。',
   });
   const [creatingSku, setCreatingSku] = useState(false);
+
+  const [editingProduct, setEditingProduct] = useState<
+    (ProductDTO & { lockedCount: number; voidCount: number }) | null
+  >(null);
+  const [editSkuForm, setEditSkuForm] = useState({
+    productType: 'card_key' as ProductType,
+    skuCode: '',
+    name: '',
+    category: '',
+    priceYuan: '',
+    appendKeysText: '',
+    maxPerOrder: '10',
+    status: 'active' as ProductStatus,
+    description: '',
+    deliveryNote: '',
+  });
+  const [editSkuError, setEditSkuError] = useState<string | null>(null);
+  const [editDbDuplicateKeys, setEditDbDuplicateKeys] = useState<
+    Array<{ key: string; line?: number; existingSkuCode?: string | null; existingStatus?: string }>
+  >([]);
+  const [savingEditSku, setSavingEditSku] = useState(false);
 
   const [keyFilterProduct, setKeyFilterProduct] = useState<string>('');
   const [keySkuSearchInput, setKeySkuSearchInput] = useState<string>('');
@@ -558,6 +621,191 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
       showNotice('error', err instanceof ApiError ? err.message : '创建商品失败');
     } finally {
       setCreatingSku(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!editingProduct) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !savingEditSku) {
+        setEditingProduct(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingProduct, savingEditSku]);
+
+  const openEditProductModal = (
+    product: ProductDTO & { lockedCount: number; voidCount: number }
+  ) => {
+    setEditingProduct(product);
+    setEditSkuForm({
+      productType: product.productType === 'account' ? 'account' : 'card_key',
+      skuCode: product.skuCode,
+      name: product.name,
+      category: product.category,
+      priceYuan: (product.priceCents / 100).toFixed(2),
+      appendKeysText: '',
+      maxPerOrder: String(product.maxPerOrder),
+      status: product.status,
+      description: product.description,
+      deliveryNote: product.deliveryNote,
+    });
+    setEditSkuError(null);
+    setEditDbDuplicateKeys([]);
+  };
+
+  const handleSaveEditProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingProduct || savingEditSku) return;
+    setEditSkuError(null);
+    setEditDbDuplicateKeys([]);
+
+    const itemLabel = editSkuForm.productType === 'account' ? '成品号账号密码' : '卡密';
+
+    const nextSkuCode = editSkuForm.skuCode.trim().toUpperCase();
+    if (!/^[A-Z0-9_-]{2,64}$/.test(nextSkuCode)) {
+      setEditSkuError('SKU 编码须为 2~64 位，仅支持字母、数字、下划线和短横线');
+      return;
+    }
+
+    const nextName = editSkuForm.name.trim();
+    if (nextName.length < 2 || nextName.length > 160) {
+      setEditSkuError('商品名称长度须为 2~160 个字符');
+      return;
+    }
+
+    const nextCategory = editSkuForm.category.trim();
+    if (nextCategory.length < 1 || nextCategory.length > 64) {
+      setEditSkuError('商品分类长度须为 1~64 个字符');
+      return;
+    }
+
+    const nextPriceCents = Math.round(Number(editSkuForm.priceYuan) * 100);
+    if (!Number.isFinite(nextPriceCents) || nextPriceCents < 1 || nextPriceCents > 10_000_000) {
+      setEditSkuError('请输入有效的单价（0.01 ~ 100000.00 元）');
+      return;
+    }
+
+    const nextMaxPerOrder = Number(editSkuForm.maxPerOrder);
+    if (!Number.isInteger(nextMaxPerOrder) || nextMaxPerOrder < 1 || nextMaxPerOrder > 500) {
+      setEditSkuError('单笔限购须为 1 ~ 500 的整数');
+      return;
+    }
+
+    const nextDescription = editSkuForm.description.trim();
+    if (nextDescription.length > 500) {
+      setEditSkuError('商品简介说明最多 500 个字符');
+      return;
+    }
+
+    const nextDeliveryNote = editSkuForm.deliveryNote.trim();
+    if (nextDeliveryNote.length > 300) {
+      setEditSkuError('发货提示文案最多 300 个字符');
+      return;
+    }
+
+    const parsedAppend = parseAppendKeysInput(editSkuForm.appendKeysText);
+    if (parsedAppend.totalLines > 5000) {
+      setEditSkuError('单次编辑最多直接追加 5000 条记录，更多请使用 Excel 批量上传');
+      return;
+    }
+    if (parsedAppend.invalidLines.length > 0) {
+      const firstInvalid = parsedAppend.invalidLines[0];
+      setEditSkuError(
+        `第 ${firstInvalid.line} 行${itemLabel}格式非法（长度需为 4~256 位且不含控制字符）：${firstInvalid.key}`
+      );
+      return;
+    }
+    if (parsedAppend.duplicates.length > 0) {
+      const preview = parsedAppend.duplicates
+        .slice(0, 8)
+        .map((d) => `${d.key}（第 ${d.lines.join('、')} 行）`)
+        .join('；');
+      const more =
+        parsedAppend.duplicates.length > 8 ? ` 等共 ${parsedAppend.duplicates.length} 项` : '';
+      setEditSkuError(`检测到重复${itemLabel}，请去重后再提交：${preview}${more}`);
+      return;
+    }
+
+    const payload: Partial<{
+      skuCode: string;
+      name: string;
+      category: string;
+      description: string;
+      deliveryNote: string;
+      priceCents: number;
+      maxPerOrder: number;
+      status: ProductStatus;
+      productType: ProductType;
+      appendKeys: string[];
+    }> = {};
+
+    if (nextSkuCode !== editingProduct.skuCode) payload.skuCode = nextSkuCode;
+    if (nextName !== editingProduct.name) payload.name = nextName;
+    if (nextCategory !== editingProduct.category) payload.category = nextCategory;
+    if (nextDescription !== editingProduct.description) payload.description = nextDescription;
+    if (nextDeliveryNote !== editingProduct.deliveryNote) payload.deliveryNote = nextDeliveryNote;
+    if (nextPriceCents !== editingProduct.priceCents) payload.priceCents = nextPriceCents;
+    if (nextMaxPerOrder !== editingProduct.maxPerOrder) payload.maxPerOrder = nextMaxPerOrder;
+    if (editSkuForm.status !== editingProduct.status) payload.status = editSkuForm.status;
+    if (editSkuForm.productType !== editingProduct.productType) {
+      payload.productType = editSkuForm.productType;
+    }
+    if (parsedAppend.uniqueKeys.length > 0) {
+      payload.appendKeys = parsedAppend.uniqueKeys;
+    }
+
+    if (Object.keys(payload).length === 0) {
+      setEditSkuError(`未检测到商品属性变更或追加${itemLabel}，如需关闭请点击取消`);
+      return;
+    }
+
+    setSavingEditSku(true);
+    try {
+      const res = await api.updateAdminProduct(editingProduct.id, payload);
+      const unit = res.product.productType === 'account' ? '个' : '张';
+      const adj = res.stockAdjustment;
+      let noticeText = `商品 ${res.product.skuCode}（${res.product.name}）属性已更新，并已实时同步前台目录。`;
+      if (adj && adj.addedCount > 0) {
+        noticeText = `商品 ${res.product.skuCode}（${res.product.name}）已更新，成功追加 ${adj.addedCount} ${unit}${res.product.productType === 'account' ? '成品号账号密码' : '加密卡密'}（当前可售 ${adj.newStockCount} ${unit}${adj.batchNo ? `，批次 ${adj.batchNo}` : ''}），并已实时同步前台目录。`;
+      }
+      setEditingProduct(null);
+      setEditSkuError(null);
+      setEditDbDuplicateKeys([]);
+      showNotice('ok', noticeText);
+      await loadProductsAndKeys();
+      onCatalogMutated();
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setEditSkuError(err.message);
+        const dupInDb = err.meta?.duplicateInDb;
+        if (Array.isArray(dupInDb) && dupInDb.length > 0) {
+          setEditDbDuplicateKeys(
+            dupInDb
+              .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+              .map((item) => ({
+                key: String(item.key ?? ''),
+                line: typeof item.line === 'number' ? item.line : undefined,
+                existingSkuCode:
+                  typeof item.existingSkuCode === 'string' ? item.existingSkuCode : null,
+                existingStatus:
+                  typeof item.existingStatus === 'string' ? item.existingStatus : undefined,
+              }))
+              .filter((item) => item.key.length > 0)
+          );
+        } else if (Array.isArray(err.meta?.duplicateKeys)) {
+          setEditDbDuplicateKeys(
+            (err.meta.duplicateKeys as unknown[])
+              .map((k) => ({ key: String(k ?? '') }))
+              .filter((item) => item.key.length > 0)
+          );
+        }
+      } else {
+        setEditSkuError('保存商品修改失败');
+      }
+    } finally {
+      setSavingEditSku(false);
     }
   };
 
@@ -1878,20 +2126,29 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
                             </span>
                           </td>
                           <td>
-                            <button
-                              type="button"
-                              className="kv-btn kv-btn-subtle kv-btn-sm"
-                              onClick={() => {
-                                setKeyFilterProduct('');
-                                setKeySkuSearchInput(p.skuCode);
-                                setKeySkuSearch(p.skuCode);
-                                setKeyPage(1);
-                                setSelectedKeyIds([]);
-                                setInventorySubTab('keys');
-                              }}
-                            >
-                              {p.productType === 'account' ? '查看账号' : '查看卡密'}
-                            </button>
+                            <div style={{ display: 'flex', gap: 6, flexWrap: 'nowrap' }}>
+                              <button
+                                type="button"
+                                className="kv-btn kv-btn-subtle kv-btn-sm"
+                                onClick={() => openEditProductModal(p)}
+                              >
+                                编辑
+                              </button>
+                              <button
+                                type="button"
+                                className="kv-btn kv-btn-subtle kv-btn-sm"
+                                onClick={() => {
+                                  setKeyFilterProduct('');
+                                  setKeySkuSearchInput(p.skuCode);
+                                  setKeySkuSearch(p.skuCode);
+                                  setKeyPage(1);
+                                  setSelectedKeyIds([]);
+                                  setInventorySubTab('keys');
+                                }}
+                              >
+                                {p.productType === 'account' ? '查看账号' : '查看卡密'}
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))
@@ -2739,6 +2996,500 @@ export function AdminDashboard({ admin, onCatalogMutated }: AdminDashboardProps)
           </div>
         </section>
       )}
+
+      {/* Product SKU Edit Modal */}
+      {editingProduct && (() => {
+        const isEditAccount = editSkuForm.productType === 'account';
+        const editUnit = isEditAccount ? '个' : '张';
+        const editItemLabel = isEditAccount ? '成品号账号密码' : '卡密';
+        const defaultCardNote = '支付宝付款成功后系统实时自动发放卡密。';
+        const defaultAccountNote = '支付宝付款成功后系统实时自动发放成品号账号密码，请妥善保存。';
+        const skuChanged = editSkuForm.skuCode.trim().toUpperCase() !== editingProduct.skuCode;
+        const parsedAppend = parseAppendKeysInput(editSkuForm.appendKeysText);
+        const computedStockCount = editingProduct.stockCount + parsedAppend.uniqueKeys.length;
+        const hasInputDuplicates = parsedAppend.duplicates.length > 0;
+        const hasDbDuplicates = editDbDuplicateKeys.length > 0;
+
+        const handleDeduplicateInputKeys = () => {
+          setEditSkuForm((prev) => ({
+            ...prev,
+            appendKeysText: parsedAppend.uniqueKeys.join('\n'),
+          }));
+          setEditSkuError(null);
+        };
+
+        const handleRemoveDbDuplicateKeys = () => {
+          const dupSet = new Set(editDbDuplicateKeys.map((d) => d.key));
+          const remaining = parsedAppend.uniqueKeys.filter((k) => !dupSet.has(k));
+          setEditSkuForm((prev) => ({
+            ...prev,
+            appendKeysText: remaining.join('\n'),
+          }));
+          setEditDbDuplicateKeys([]);
+          setEditSkuError(null);
+        };
+
+        return (
+          <div
+            className="kv-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="编辑商品属性"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !savingEditSku) {
+                setEditingProduct(null);
+              }
+            }}
+          >
+            <div className="kv-modal" style={{ maxWidth: 660 }}>
+              <div className="kv-panel-head">
+                <span className="kv-panel-title">
+                  编辑商品属性 · <span className="mono">{editingProduct.skuCode}</span>
+                </span>
+                <button
+                  type="button"
+                  className="kv-btn kv-btn-subtle kv-btn-sm"
+                  disabled={savingEditSku}
+                  onClick={() => setEditingProduct(null)}
+                >
+                  关闭
+                </button>
+              </div>
+              <form
+                onSubmit={handleSaveEditProduct}
+                className="kv-panel-body"
+                style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+              >
+                <div
+                  style={{
+                    border: '1px solid var(--kv-border)',
+                    borderRadius: 'var(--kv-radius-control)',
+                    padding: '10px 12px',
+                    background: 'var(--kv-ground)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))',
+                      gap: 8,
+                      fontSize: 12.5,
+                    }}
+                  >
+                    <div>
+                      <span style={{ color: 'var(--kv-ink-muted)', display: 'block', fontSize: 11.5 }}>
+                        可售余额
+                      </span>
+                      <span
+                        className="mono"
+                        style={{
+                          fontWeight: 600,
+                          color:
+                            editingProduct.stockCount === 0
+                              ? 'var(--kv-led-off)'
+                              : 'var(--kv-led-ok)',
+                        }}
+                      >
+                        {editingProduct.stockCount} {editUnit}
+                      </span>
+                    </div>
+                    <div>
+                      <span style={{ color: 'var(--kv-ink-muted)', display: 'block', fontSize: 11.5 }}>
+                        锁库中
+                      </span>
+                      <span className="mono">{editingProduct.lockedCount} {editUnit}</span>
+                    </div>
+                    <div>
+                      <span style={{ color: 'var(--kv-ink-muted)', display: 'block', fontSize: 11.5 }}>
+                        累计已售
+                      </span>
+                      <span className="mono">{editingProduct.soldCount} {editUnit}</span>
+                    </div>
+                    <div>
+                      <span style={{ color: 'var(--kv-ink-muted)', display: 'block', fontSize: 11.5 }}>
+                        已作废
+                      </span>
+                      <span className="mono">{editingProduct.voidCount} {editUnit}</span>
+                    </div>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--kv-ink-muted)' }}>
+                    可售库存数量不可直接手动修改，仅根据下方「追加{editItemLabel}」自动识别数量并完成输入与库内双重去重后累加；如需作废现有库存请前往「查看{isEditAccount ? '账号' : '卡密'}」。
+                  </div>
+                </div>
+
+                {editSkuError && <div className="kv-alert kv-alert-error">{editSkuError}</div>}
+
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                    gap: 12,
+                  }}
+                >
+                  <div className="kv-field">
+                    <label className="kv-label" htmlFor="edit-sku-type">
+                      商品类型（卡密 / 成品号）
+                    </label>
+                    <select
+                      id="edit-sku-type"
+                      className="kv-select"
+                      value={editSkuForm.productType}
+                      onChange={(e) => {
+                        const nextType = e.target.value as ProductType;
+                        setEditSkuForm((prev) => ({
+                          ...prev,
+                          productType: nextType,
+                          deliveryNote:
+                            prev.deliveryNote === defaultCardNote ||
+                            prev.deliveryNote === defaultAccountNote
+                              ? nextType === 'account'
+                                ? defaultAccountNote
+                                : defaultCardNote
+                              : prev.deliveryNote,
+                        }));
+                      }}
+                    >
+                      <option value="card_key">卡密商品（自动发卡密）</option>
+                      <option value="account">成品号商品（自动发账号密码）</option>
+                    </select>
+                  </div>
+
+                  <div className="kv-field">
+                    <label className="kv-label" htmlFor="edit-sku-code">
+                      SKU 编码（唯一标识）
+                    </label>
+                    <input
+                      id="edit-sku-code"
+                      className="kv-input mono"
+                      required
+                      maxLength={64}
+                      value={editSkuForm.skuCode}
+                      onChange={(e) =>
+                        setEditSkuForm((prev) => ({ ...prev, skuCode: e.target.value }))
+                      }
+                    />
+                    {skuChanged && (
+                      <span style={{ fontSize: 11.5, color: 'var(--kv-ink-muted)', marginTop: 2 }}>
+                        修改 SKU 编码仅影响新订单与目录检索，不影响历史订单快照
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="kv-field">
+                    <label className="kv-label" htmlFor="edit-sku-name">
+                      商品名称
+                    </label>
+                    <input
+                      id="edit-sku-name"
+                      className="kv-input"
+                      required
+                      maxLength={160}
+                      value={editSkuForm.name}
+                      onChange={(e) =>
+                        setEditSkuForm((prev) => ({ ...prev, name: e.target.value }))
+                      }
+                    />
+                  </div>
+
+                  <div className="kv-field">
+                    <label className="kv-label" htmlFor="edit-sku-cat">
+                      商品分类
+                    </label>
+                    <input
+                      id="edit-sku-cat"
+                      className="kv-input"
+                      required
+                      maxLength={64}
+                      value={editSkuForm.category}
+                      onChange={(e) =>
+                        setEditSkuForm((prev) => ({ ...prev, category: e.target.value }))
+                      }
+                    />
+                  </div>
+
+                  <div className="kv-field">
+                    <label className="kv-label" htmlFor="edit-sku-price">
+                      单价（元）
+                    </label>
+                    <input
+                      id="edit-sku-price"
+                      className="kv-input mono"
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      required
+                      value={editSkuForm.priceYuan}
+                      onChange={(e) =>
+                        setEditSkuForm((prev) => ({ ...prev, priceYuan: e.target.value }))
+                      }
+                    />
+                  </div>
+
+                  <div className="kv-field">
+                    <label className="kv-label" htmlFor="edit-sku-stock">
+                      可售库存数量（{editUnit} · 自动识别，不可手改）
+                    </label>
+                    <input
+                      id="edit-sku-stock"
+                      className="kv-input mono"
+                      type="number"
+                      readOnly
+                      disabled
+                      value={String(computedStockCount)}
+                      style={{ cursor: 'not-allowed', opacity: 0.85 }}
+                    />
+                    {hasInputDuplicates ? (
+                      <span style={{ fontSize: 11.5, color: 'var(--kv-led-off)', marginTop: 2 }}>
+                        输入 {parsedAppend.totalLines} 行，去重后 {parsedAppend.uniqueKeys.length}{' '}
+                        {editUnit}，存在 {parsedAppend.duplicates.length} 项重复需先处理
+                      </span>
+                    ) : parsedAppend.uniqueKeys.length > 0 ? (
+                      <span style={{ fontSize: 11.5, color: 'var(--kv-led-ok)', marginTop: 2 }}>
+                        已动态识别 +{parsedAppend.uniqueKeys.length} {editUnit}（原{' '}
+                        {editingProduct.stockCount} → 保存后 {computedStockCount} {editUnit}）
+                      </span>
+                    ) : (
+                      <span style={{ fontSize: 11.5, color: 'var(--kv-ink-muted)', marginTop: 2 }}>
+                        在下方追加{editItemLabel}明细后自动动态累加
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="kv-field">
+                    <label className="kv-label" htmlFor="edit-sku-max">
+                      单笔限购（{editUnit}）
+                    </label>
+                    <input
+                      id="edit-sku-max"
+                      className="kv-input mono"
+                      type="number"
+                      min="1"
+                      max="500"
+                      required
+                      value={editSkuForm.maxPerOrder}
+                      onChange={(e) =>
+                        setEditSkuForm((prev) => ({ ...prev, maxPerOrder: e.target.value }))
+                      }
+                    />
+                  </div>
+
+                  <div className="kv-field">
+                    <label className="kv-label" htmlFor="edit-sku-status">
+                      上架状态
+                    </label>
+                    <select
+                      id="edit-sku-status"
+                      className="kv-select"
+                      value={editSkuForm.status}
+                      onChange={(e) =>
+                        setEditSkuForm((prev) => ({
+                          ...prev,
+                          status: e.target.value as ProductStatus,
+                        }))
+                      }
+                    >
+                      <option value="active">在售（前台可见）</option>
+                      <option value="inactive">已下架（仅后台可见）</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="kv-field">
+                  <label className="kv-label" htmlFor="edit-sku-desc">
+                    商品简介说明
+                  </label>
+                  <textarea
+                    id="edit-sku-desc"
+                    className="kv-textarea"
+                    rows={2}
+                    maxLength={500}
+                    placeholder={
+                      isEditAccount
+                        ? '简要说明成品号权益、登录地区与售后质保说明'
+                        : '简要说明适用范围与有效期'
+                    }
+                    value={editSkuForm.description}
+                    onChange={(e) =>
+                      setEditSkuForm((prev) => ({ ...prev, description: e.target.value }))
+                    }
+                  />
+                </div>
+
+                <div className="kv-field">
+                  <label className="kv-label" htmlFor="edit-sku-delivery">
+                    发货提示文案
+                  </label>
+                  <input
+                    id="edit-sku-delivery"
+                    className="kv-input"
+                    maxLength={300}
+                    value={editSkuForm.deliveryNote}
+                    onChange={(e) =>
+                      setEditSkuForm((prev) => ({ ...prev, deliveryNote: e.target.value }))
+                    }
+                  />
+                </div>
+
+                <div className="kv-field">
+                  <label className="kv-label" htmlFor="edit-sku-append-keys">
+                    {isEditAccount
+                      ? '追加成品号账号密码（可选，每行一个，如 账号----密码；自动统计数量并做重复校验）'
+                      : '追加自定义卡密明细（可选，每行一条；自动动态识别库存增量并做输入与库内双重去重校验）'}
+                  </label>
+                  <textarea
+                    id="edit-sku-append-keys"
+                    className="kv-textarea mono"
+                    rows={4}
+                    placeholder={
+                      isEditAccount
+                        ? '每行输入一个新增成品号账号密码，例如：\naccount03@example.com----Pass123456\naccount04@example.com----Pass654321'
+                        : '粘贴需追加的自定义卡密，每行一条，例如：\nPRO30-8A2F-91BC-0001\nPRO30-8A2F-91BC-0002'
+                    }
+                    value={editSkuForm.appendKeysText}
+                    onChange={(e) => {
+                      const nextText = e.target.value;
+                      setEditSkuForm((prev) => ({ ...prev, appendKeysText: nextText }));
+                      if (editDbDuplicateKeys.length > 0) setEditDbDuplicateKeys([]);
+                      if (editSkuError) setEditSkuError(null);
+                    }}
+                  />
+
+                  {hasInputDuplicates && (
+                    <div
+                      className="kv-alert kv-alert-error"
+                      style={{
+                        marginTop: 8,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <strong style={{ fontWeight: 600 }}>
+                          检测到输入内容中存在 {parsedAppend.duplicates.length} 项重复{editItemLabel}：
+                        </strong>
+                        <button
+                          type="button"
+                          className="kv-btn kv-btn-subtle kv-btn-sm"
+                          onClick={handleDeduplicateInputKeys}
+                        >
+                          一键去重（保留首次）
+                        </button>
+                      </div>
+                      <ul
+                        className="mono"
+                        style={{
+                          margin: 0,
+                          paddingLeft: 18,
+                          maxHeight: 110,
+                          overflowY: 'auto',
+                          fontSize: 12,
+                          lineHeight: 1.6,
+                        }}
+                      >
+                        {parsedAppend.duplicates.map((dup) => (
+                          <li key={dup.key} style={{ wordBreak: 'break-all' }}>
+                            {dup.key}（第 {dup.lines.join('、')} 行重复）
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {hasDbDuplicates && (
+                    <div
+                      className="kv-alert kv-alert-error"
+                      style={{
+                        marginTop: 8,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <strong style={{ fontWeight: 600 }}>
+                          以下 {editDbDuplicateKeys.length} 条{editItemLabel}在库内已存在，禁止重复入库：
+                        </strong>
+                        <button
+                          type="button"
+                          className="kv-btn kv-btn-subtle kv-btn-sm"
+                          onClick={handleRemoveDbDuplicateKeys}
+                        >
+                          一键移除库内重复项
+                        </button>
+                      </div>
+                      <ul
+                        className="mono"
+                        style={{
+                          margin: 0,
+                          paddingLeft: 18,
+                          maxHeight: 120,
+                          overflowY: 'auto',
+                          fontSize: 12,
+                          lineHeight: 1.6,
+                        }}
+                      >
+                        {editDbDuplicateKeys.map((dup, idx) => (
+                          <li key={`${dup.key}-${idx}`} style={{ wordBreak: 'break-all' }}>
+                            {dup.key}
+                            {dup.existingSkuCode ? `（库内 SKU：${dup.existingSkuCode}` : ''}
+                            {dup.existingStatus
+                              ? `${dup.existingSkuCode ? ' · ' : '（'}${cardKeyStatusLabel(dup.existingStatus as CardKeyAdminDTO['status'])}）`
+                              : dup.existingSkuCode
+                                ? '）'
+                                : ''}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'flex-end',
+                    gap: 10,
+                    paddingTop: 4,
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="kv-btn kv-btn-subtle"
+                    disabled={savingEditSku}
+                    onClick={() => setEditingProduct(null)}
+                  >
+                    取消
+                  </button>
+                  <button type="submit" className="kv-btn kv-btn-primary" disabled={savingEditSku}>
+                    {savingEditSku ? '正在保存修改...' : '保存商品修改'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Alipay Refund & Refund Query Modal */}
       {refundOrderTarget && (

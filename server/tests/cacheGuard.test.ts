@@ -23,7 +23,12 @@ import {
   AuthError,
   isDisposableEmailDomain,
 } from '../src/services/authService.js';
-import { buildExcelTemplateBuffer } from '../src/services/adminService.js';
+import {
+  AdminError,
+  analyzeManualKeyBatch,
+  buildExcelTemplateBuffer,
+} from '../src/services/adminService.js';
+import { productUpdateSchema } from '../src/routes/adminRoutes.js';
 import {
   amountEquals,
   buildAlipayWapQuitUrl,
@@ -790,4 +795,79 @@ test('Alipay PC/Mobile channel routing selects alipay.trade.wap.pay on mobile br
   assert.match(wapHtml, /<form /);
   assert.match(wapHtml, /alipay\.trade\.wap\.pay/);
   assert.match(wapHtml, /QUICK_WAP_WAY/);
+});
+
+test('Admin productUpdateSchema validates partial SKU attribute updates without injecting defaults or accepting unknown keys', () => {
+  const partial = productUpdateSchema.safeParse({
+    name: 'Gemini Pro 成品号月卡',
+    priceCents: 3990,
+    productType: 'account',
+    deliveryNote: '付款成功后立即发放成品号账号密码',
+  });
+  assert.equal(partial.success, true);
+  if (partial.success) {
+    assert.deepEqual(partial.data, {
+      name: 'Gemini Pro 成品号月卡',
+      priceCents: 3990,
+      productType: 'account',
+      deliveryNote: '付款成功后立即发放成品号账号密码',
+    });
+    // Ensure omitted fields are NOT silently overwritten by defaults
+    assert.equal('category' in partial.data, false);
+    assert.equal('status' in partial.data, false);
+    assert.equal('maxPerOrder' in partial.data, false);
+  }
+
+  const full = productUpdateSchema.safeParse({
+    skuCode: 'GEMINI-ACC-30D',
+    name: 'Gemini 成品号 30 天',
+    category: 'AI 成品号',
+    description: '独立账号，支持改密',
+    deliveryNote: '自动发放账号密码',
+    priceCents: 4900,
+    maxPerOrder: 5,
+    status: 'inactive',
+    productType: 'account',
+    appendKeys: ['acc01@example.com----Pass1234', 'acc02@example.com----Pass5678'],
+  });
+  assert.equal(full.success, true);
+
+  // Reject direct stockCount edits (inventory is append-only), invalid SKU/price/limits, and unknown fields
+  assert.equal(productUpdateSchema.safeParse({ stockCount: 25 }).success, false);
+  assert.equal(productUpdateSchema.safeParse({ skuCode: '非法 编码!' }).success, false);
+  assert.equal(productUpdateSchema.safeParse({ priceCents: 0 }).success, false);
+  assert.equal(productUpdateSchema.safeParse({ maxPerOrder: 501 }).success, false);
+  assert.equal(
+    productUpdateSchema.safeParse({ name: '合法名称', soldCount: 999 }).success,
+    false
+  );
+});
+
+test('analyzeManualKeyBatch dynamically counts unique keys, flags all duplicate keys with line numbers, and rejects malformed keys', () => {
+  const clean = analyzeManualKeyBatch(
+    ['KEY-AAAA-0001', '   ', 'KEY-BBBB-0002', 'KEY-CCCC-0003'],
+    '卡密'
+  );
+  assert.equal(clean.entries.length, 3);
+  assert.deepEqual(clean.duplicateInInput, []);
+  assert.deepEqual(
+    clean.entries.map((e) => ({ plain: e.plain, line: e.line })),
+    [
+      { plain: 'KEY-AAAA-0001', line: 1 },
+      { plain: 'KEY-BBBB-0002', line: 3 },
+      { plain: 'KEY-CCCC-0003', line: 4 },
+    ]
+  );
+
+  const withDups = analyzeManualKeyBatch(
+    ['KEY-DUP-0001', 'KEY-DUP-0002', 'KEY-DUP-0001', 'KEY-OK-0003', 'KEY-DUP-0002'],
+    '卡密'
+  );
+  assert.equal(withDups.entries.length, 3);
+  assert.deepEqual(withDups.duplicateInInput, [
+    { key: 'KEY-DUP-0001', lines: [1, 3] },
+    { key: 'KEY-DUP-0002', lines: [2, 5] },
+  ]);
+
+  assert.throws(() => analyzeManualKeyBatch(['abc'], '卡密'), AdminError);
 });

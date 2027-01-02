@@ -77,9 +77,49 @@ const productCreateSchema = z.object({
   initialKeys: z.array(z.string().trim().max(256)).max(5000).optional(),
 });
 
-const productUpdateSchema = productCreateSchema
-  .omit({ skuCode: true, productType: true, initialStockCount: true, initialKeys: true })
-  .partial();
+export const productUpdateSchema = z
+  .object({
+    skuCode: z
+      .string()
+      .trim()
+      .min(2, 'SKU 编码至少 2 个字符')
+      .max(64, 'SKU 编码最多 64 个字符')
+      .regex(/^[A-Za-z0-9_-]+$/, '商品编码仅支持字母、数字、下划线和短横线')
+      .optional(),
+    name: z
+      .string()
+      .trim()
+      .min(2, '商品名称至少 2 个字符')
+      .max(160, '商品名称最多 160 个字符')
+      .optional(),
+    category: z
+      .string()
+      .trim()
+      .min(1, '商品分类不能为空')
+      .max(64, '商品分类最多 64 个字符')
+      .optional(),
+    description: z.string().trim().max(500, '商品简介最多 500 个字符').optional(),
+    deliveryNote: z.string().trim().max(300, '发货提示文案最多 300 个字符').optional(),
+    priceCents: z.coerce
+      .number()
+      .int('单价须为整数分')
+      .min(1, '单价至少为 0.01 元')
+      .max(10_000_000, '单价超出上限')
+      .optional(),
+    maxPerOrder: z.coerce
+      .number()
+      .int('单笔限购须为整数')
+      .min(1, '单笔限购至少为 1')
+      .max(500, '单笔限购最多 500')
+      .optional(),
+    status: z.enum(['active', 'inactive']).optional(),
+    productType: z.enum(['card_key', 'account']).optional(),
+    appendKeys: z
+      .array(z.string().trim().max(256, '单条记录长度不能超过 256 个字符'))
+      .max(5000, '单次编辑最多直接追加 5000 条记录，更多请使用 Excel 上传')
+      .optional(),
+  })
+  .strict();
 
 const batchProductSchema = z.object({
   productIds: z.array(z.coerce.number().int().positive()).min(1).max(100),
@@ -415,7 +455,11 @@ adminRoutes.post('/products', async (req: AuthenticatedRequest, res, next) => {
     res.status(201).json({ product });
   } catch (err) {
     if (err instanceof AdminError) {
-      res.status(err.statusCode).json({ error: err.code, message: err.message });
+      res.status(err.statusCode).json({
+        error: err.code,
+        message: err.message,
+        ...(err.meta ? { meta: err.meta } : {}),
+      });
       return;
     }
     next(err);
@@ -436,7 +480,11 @@ adminRoutes.patch('/products/batch', async (req: AuthenticatedRequest, res, next
     res.json(result);
   } catch (err) {
     if (err instanceof AdminError) {
-      res.status(err.statusCode).json({ error: err.code, message: err.message });
+      res.status(err.statusCode).json({
+        error: err.code,
+        message: err.message,
+        ...(err.meta ? { meta: err.meta } : {}),
+      });
       return;
     }
     next(err);
@@ -459,11 +507,15 @@ adminRoutes.patch('/products/:id', async (req: AuthenticatedRequest, res, next) 
       });
       return;
     }
-    const product = await updateProduct(id, parsed.data, req.user!, getClientIp(req));
-    res.json({ product });
+    const result = await updateProduct(id, parsed.data, req.user!, getClientIp(req));
+    res.json(result);
   } catch (err) {
     if (err instanceof AdminError) {
-      res.status(err.statusCode).json({ error: err.code, message: err.message });
+      res.status(err.statusCode).json({
+        error: err.code,
+        message: err.message,
+        ...(err.meta ? { meta: err.meta } : {}),
+      });
       return;
     }
     next(err);
@@ -509,7 +561,11 @@ adminRoutes.post('/keys/:id/reveal', async (req: AuthenticatedRequest, res, next
     res.json(revealed);
   } catch (err) {
     if (err instanceof AdminError) {
-      res.status(err.statusCode).json({ error: err.code, message: err.message });
+      res.status(err.statusCode).json({
+        error: err.code,
+        message: err.message,
+        ...(err.meta ? { meta: err.meta } : {}),
+      });
       return;
     }
     next(err);

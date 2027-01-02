@@ -381,15 +381,27 @@ export const api = {
   updateAdminProduct: (
     id: number,
     body: Partial<{
+      skuCode: string;
       name: string;
       category: string;
       description: string;
+      deliveryNote: string;
       priceCents: number;
       maxPerOrder: number;
       status: ProductStatus;
+      productType: 'card_key' | 'account';
+      appendKeys: string[];
     }>
   ) =>
-    request<{ product: ProductDTO }>(`/api/admin/products/${id}`, {
+    request<{
+      product: ProductDTO;
+      stockAdjustment?: {
+        previousStockCount: number;
+        newStockCount: number;
+        addedCount: number;
+        batchNo: string | null;
+      };
+    }>(`/api/admin/products/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
